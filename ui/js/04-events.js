@@ -147,11 +147,12 @@ function wireEvents() {
     const raw = $('tagInput').value;
     const tags = raw.replace(/[\[\]]/g, ' ').split(/[\s,，、]+/).filter(Boolean);
     $('tagInput').value = '';
+    renderTagTokens();
     addTags(tags);
     $('tagInput').focus();
   };
   $('tagInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('btnAddTag').click(); } });
-  $('tagInput').addEventListener('input', filterHistory);
+  $('tagInput').addEventListener('input', () => { filterHistory(); renderTagTokens(); });
 
   $('nameInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && S.current) {
@@ -181,7 +182,21 @@ function wireEvents() {
     if (e.key === 'Escape' && !$('viewLayer').hidden) { e.stopPropagation(); closeView(); }
   }, true);
 
+  // Ctrl+Z 撤销上一次改名；焦点在输入框里就交给浏览器自己的文本撤销
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if ((e.key || '').toLowerCase() !== 'z') return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    e.preventDefault();
+    send({ cmd: 'undo_rename' });
+  });
+
   document.addEventListener('click', (e) => {
+    // 输入框里暂存的标签：点小叉叉只从输入框移除，不动文件
+    const tok = e.target.closest('[data-tok]');
+    if (tok) { removeInputToken(Number(tok.dataset.tok)); return; }
+
     const add = e.target.closest('[data-add-tag]');
     if (add) {
       let tag = add.dataset.addTag;
@@ -200,6 +215,7 @@ function wireEvents() {
       if (S.settings.tagCache) {
         const input = $('tagInput');
         input.value = (input.value ? input.value + ' ' : '') + tag;
+        renderTagTokens();
         input.focus();
       } else {
         addTags([tag]);
@@ -230,6 +246,7 @@ function wireEvents() {
   });
 
   $('swapHistory').onclick = () => send({ cmd: 'swap_history' });
+  $('btnUndo').onclick = () => send({ cmd: 'undo_rename' });
   $('btnWatch').onclick = () => send({ cmd: 'watch', on: !S.watching });
   $('btnSimple').onclick = () => send({ cmd: 'simple', on: true });
   $('smExit').onclick = () => send({ cmd: 'simple', on: false });

@@ -159,6 +159,7 @@
           <div class="detail-head">
             <h2 id="detailTitle">文件详情</h2>
             <div class="dh-actions">
+              <button class="icon-btn" id="btnUndo" title="撤销上次改名（Ctrl+Z）"><span data-ico="refresh"></span></button>
               <button class="icon-btn" id="btnReveal" title="在资源管理器中显示"><span data-ico="folder-open"></span></button>
               <button class="icon-btn" id="btnOpen" title="打开文件"><span data-ico="external"></span></button>
             </div>
@@ -194,6 +195,7 @@
                   <input id="tagInput" placeholder="打标签：空格或逗号分隔，回车添加" spellcheck="false" autocomplete="off" />
                   <button class="btn primary sm" id="btnAddTag">添加</button>
                 </div>
+                <div class="chips tag-tokens" id="tagTokens" hidden></div>
               </div>
 
               <div class="sec-title">

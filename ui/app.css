@@ -770,3 +770,8 @@ body.simple-on .simple { display: flex !important; }
 .pop-hint { padding: 18px 14px 20px; text-align: center; font-size: 12px; color: var(--muted); line-height: 1.7; }
 /* 收藏路径按钮在面板打开时的高亮 */
 .btn.active { border-color: var(--accent-line); background: #f5f2ff; color: var(--accent); }
+
+/* 输入框里暂存的标签 chip：#tagTokens 带 .chips 的 flex，hidden 会被覆盖，这里显式关掉 */
+.tag-tokens { margin-top: 6px; }
+.tag-tokens[hidden] { display: none; }
+.chip.tok { background: #fff; border-color: var(--accent-line); color: var(--accent); }

@@ -157,6 +157,9 @@ pub(crate) fn apply_tags(
             st.store.bump(&tags);
         }
         let _ = st.store.save();
+        if errors.is_empty() && !done.is_empty() {
+            push_undo(&mut st, done.clone());
+        }
         history = history_json(&st.store);
         current = changes
             .last()
@@ -183,6 +186,71 @@ pub(crate) fn apply_tags(
             "file": current,
             "text": text,
             "level": if errors.is_empty() { "ok" } else { "error" },
+        }),
+    );
+}
+
+/// 撤销栈上限：留最近 20 次，够覆盖"我点错了"的场景，又不至于无限涨。
+const UNDO_LIMIT: usize = 20;
+
+fn push_undo(st: &mut AppState, batch: Vec<(String, String)>) {
+    if batch.is_empty() {
+        return;
+    }
+    st.undo.push(batch);
+    while st.undo.len() > UNDO_LIMIT {
+        st.undo.remove(0);
+    }
+}
+
+/// 单独一次改名（详情面板里改文件名）也要进撤销栈
+pub(crate) fn record_undo(state: &Arc<Mutex<AppState>>, batch: Vec<(String, String)>) {
+    if let Ok(mut st) = state.lock() {
+        push_undo(&mut st, batch);
+    }
+}
+
+/// 撤销上一次改名：把最近一批 (原路径, 新路径) 按反序改回去。
+/// 失败的那几条会原样报出来，不会悄悄吞掉。
+pub(crate) fn undo_last(state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<UserEvent>) {
+    let batch = state.lock().ok().and_then(|mut st| st.undo.pop());
+    let batch = match batch {
+        Some(b) if !b.is_empty() => b,
+        _ => {
+            crate::toast(proxy, "没有可撤销的改名", "info");
+            return;
+        }
+    };
+
+    let mut changes: Vec<Value> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for (old, new) in batch.iter().rev() {
+        let old_name = file_name_of(old);
+        match try_rename(new, &old_name) {
+            Ok(back) => changes.push(json!([new, back])),
+            Err(e) => failed.push(format!("{}：{}", file_name_of(new), e)),
+        }
+    }
+
+    let text = if failed.is_empty() {
+        format!("已撤销 {} 个文件的重命名", changes.len())
+    } else {
+        format!(
+            "撤销 {} 个，{} 个失败：{}",
+            changes.len(),
+            failed.len(),
+            failed[0]
+        )
+    };
+    emit(
+        proxy,
+        json!({
+            "type": "tagged",
+            "changes": changes,
+            "history": Value::Null,
+            "file": Value::Null,
+            "text": text,
+            "level": if failed.is_empty() { "ok" } else { "error" },
         }),
     );
 }

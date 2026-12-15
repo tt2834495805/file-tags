@@ -642,3 +642,34 @@ function renderSimple() {
   // 文件名/标签换行会改变内容高度，mini 下跟着重贴窗口
   requestAnimationFrame(syncMiniHeight);
 }
+
+/* ---- 输入框里暂存的标签：可点叉移除 ---- */
+function inputTokens() {
+  const v = ($('tagInput').value || '').replace(/[\[\]]/g, ' ');
+  return v.split(/[\s,，、]+/).filter(Boolean);
+}
+
+function renderTagTokens() {
+  const box = $('tagTokens');
+  if (!box) return;
+  const toks = inputTokens();
+  if (!toks.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = toks
+    .map((t, i) => `<span class="chip tok">${esc(t)}<button class="x" data-tok="${i}" title="从输入框移除">×</button></span>`)
+    .join('');
+}
+
+function removeInputToken(i) {
+  const toks = inputTokens();
+  if (!(i >= 0 && i < toks.length)) return;
+  toks.splice(i, 1);
+  $('tagInput').value = toks.join(' ');
+  renderTagTokens();
+  filterHistory();
+  $('tagInput').focus();
+}

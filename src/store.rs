@@ -62,16 +62,50 @@ pub fn store_file() -> PathBuf {
     data_dir().join("store.json")
 }
 
+fn tmp_file() -> PathBuf {
+    data_dir().join("store.json.tmp")
+}
+
+fn backup_file() -> PathBuf {
+    data_dir().join("store.json.bak")
+}
+
+fn read_store(path: &Path) -> Option<Store> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Store>(&text).ok()
+}
+
+fn log_line(msg: &str) {
+    if std::env::var("FT_DEBUG").is_ok() {
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::temp_dir().join("file-tags-store.log"))
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
 impl Store {
     pub fn load() -> Self {
         let path = store_file();
-        let mut store = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str::<Store>(&text).unwrap_or_default(),
-            Err(_) => Store::default(),
-        };
         if path.exists() {
-            return store;
+            if let Some(store) = read_store(&path) {
+                return store;
+            }
+            // 主档读坏了（断电、磁盘错误、写到一半被杀）：退回上次成功保存的备份，
+            // 并且立刻把主档修好，免得下次启动又踩一次。
+            if let Some(store) = read_store(&backup_file()) {
+                log_line("主存档解析失败，已从 store.json.bak 恢复");
+                let _ = store.save();
+                return store;
+            }
+            log_line("主存档与备份都无法解析，按默认配置启动");
+            return Store::default();
         }
+        let mut store = Store::default();
         // 首次运行：尝试从旧版 saveDatas.json 迁移历史标签
         if let Some(legacy) = find_legacy_save() {
             if let Ok(text) = fs::read_to_string(&legacy) {
@@ -105,9 +139,26 @@ impl Store {
         store
     }
 
+    /// 原子保存：先写 .tmp，再整体替换主档，顺带留一份 .bak。
+    ///
+    /// 直接 `fs::write` 覆盖的话，写一半被杀 / 断电就会留下半截 JSON，
+    /// 下次启动解析失败，历史和收藏路径全丢。这里保证主档要么是旧的、要么是新的。
     pub fn save(&self) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
-        fs::write(store_file(), text)
+        let path = store_file();
+        let tmp = tmp_file();
+        // 同目录下的临时文件 → 同一卷，rename 才是原子的
+        fs::write(&tmp, text.as_bytes())?;
+        if path.exists() {
+            let _ = fs::copy(&path, backup_file());
+        }
+        match fs::rename(&tmp, &path) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 
     /// 记一次标签使用

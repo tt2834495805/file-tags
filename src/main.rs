@@ -77,6 +77,8 @@ pub(crate) struct AppState {
     pub(crate) es_ready: bool,
     pub(crate) watching: bool,
     pub(crate) port: u16,
+    /// 最近几次改名的 (原路径, 新路径)，供「撤销」按反序改回去
+    pub(crate) undo: Vec<Vec<(String, String)>>,
 }
 
 impl AppState {
@@ -89,6 +91,7 @@ impl AppState {
             es,
             watching: false,
             port,
+            undo: Vec::new(),
         }
     }
 }
@@ -606,7 +609,7 @@ pub(crate) fn emit(proxy: &EventLoopProxy<UserEvent>, value: Value) {
     let _ = proxy.send_event(UserEvent::Eval(js));
 }
 
-fn toast(proxy: &EventLoopProxy<UserEvent>, text: &str, level: &str) {
+pub(crate) fn toast(proxy: &EventLoopProxy<UserEvent>, text: &str, level: &str) {
     emit(
         proxy,
         json!({"type": "toast", "text": text, "level": level}),
@@ -741,18 +744,24 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 return;
             }
             match tagops::rename_with_retry(&path, &name) {
-                Ok(new_path) => emit(
-                    proxy,
-                    json!({
-                        "type": "renamed",
-                        "changes": [[path, new_path]],
-                        "file": file_json(&new_path),
-                        "text": "已重命名"
-                    }),
-                ),
+                Ok(new_path) => {
+                    tagops::record_undo(state, vec![(path.clone(), new_path.clone())]);
+                    emit(
+                        proxy,
+                        json!({
+                            "type": "renamed",
+                            "changes": [[path, new_path]],
+                            "file": file_json(&new_path),
+                            "text": "已重命名"
+                        }),
+                    )
+                }
                 Err(e) => toast(proxy, &e, "error"),
             }
         }
+
+        // 撤销上一次改名：把那一批文件按反序改回原名
+        "undo_rename" => tagops::undo_last(state, proxy),
 
         "open" => {
             if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
