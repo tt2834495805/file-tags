@@ -15,9 +15,19 @@ function filterHistory() {
   });
 }
 
+/** 发给 Everything 的查询：标签部分用无空格的 | 连（空格 AND 在这台机器上不可用），
+    真正的 AND/OR 由 visibleFiles() 在客户端算 */
+function effectiveQuery() {
+  const raw = $('searchInput').value.trim();
+  if (!S.filterTags.length) return raw;
+  const tags = S.filterTags.map((t) => `[${t}]`).join('|');
+  return raw ? raw + '|' + tags : tags;
+}
+
 function doSearch() {
-  const q = $('searchInput').value.trim();
-  S.query = q;
+  const raw = $('searchInput').value.trim();
+  const q = effectiveQuery();
+  S.query = raw;
   S.page = 1;
   if (S.view !== 'files') { S.view = 'files'; render(); }
   if (!q) { S.files = []; S.searching = false; S.truncated = false; render(); return; }
@@ -59,16 +69,17 @@ function addTagsSimple(tags) {
 }
 
 /** 点标签 → 回填搜索框（多个标签按空格叠加），并立刻切回文件视图搜索 */
-function searchByTag(tag) {
+/** 点标签 → 加到筛选条（再点一次取消），比往搜索框里敲词可靠：
+     Everything 的裸词会把路径也匹配进来，加方括号就只认标签本身 */
+function toggleFilterTag(tag) {
   if (!tag) return;
-  const cur = $('searchInput').value.trim();
-  const words = cur ? cur.split(/\s+/).filter(Boolean) : [];
-  if (!words.includes(tag)) words.push(tag);
+  const i = S.filterTags.indexOf(tag);
+  if (i >= 0) S.filterTags.splice(i, 1);
+  else S.filterTags.push(tag);
   S.view = 'files';
   S.page = 1;
   S.filter = 'all';
   render();
-  $('searchInput').value = words.join(' ');
   doSearch();
 }
 
@@ -144,15 +155,39 @@ function wireEvents() {
   bindPager();
 
   $('btnAddTag').onclick = () => {
+    if (validateTagInput()) { toast('标签里有文件名不能用的字符', 'error'); return; }
     const raw = $('tagInput').value;
     const tags = raw.replace(/[\[\]]/g, ' ').split(/[\s,，、]+/).filter(Boolean);
     $('tagInput').value = '';
     renderTagTokens();
+    validateTagInput();
+    hideSuggest();
     addTags(tags);
     $('tagInput').focus();
   };
-  $('tagInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('btnAddTag').click(); } });
-  $('tagInput').addEventListener('input', () => { filterHistory(); renderTagTokens(); });
+  $('tagInput').addEventListener('keydown', (e) => {
+    const open = !$('tagSuggest').hidden && SUG.items.length > 0;
+    if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      moveSuggest(e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (open && (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey))) {
+      e.preventDefault();
+      pickSuggest(SUG.idx);
+      return;
+    }
+    if (e.key === 'Escape' && open) { e.preventDefault(); hideSuggest(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); $('btnAddTag').click(); }
+  });
+  $('tagInput').addEventListener('input', () => {
+    filterHistory();
+    renderTagTokens();
+    validateTagInput();
+    renderSuggest();
+  });
+  $('tagInput').addEventListener('blur', () => setTimeout(hideSuggest, 120));
+  $('tagInput').addEventListener('focus', () => { if (currentToken()) renderSuggest(); });
 
   $('nameInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && S.current) {
@@ -226,8 +261,34 @@ function wireEvents() {
     if (del && S.current) { send({ cmd: 'del_tag', path: S.current.path, tag: del.dataset.delTag }); return; }
     const letter = e.target.closest('[data-letter]');
     if (letter) { S.head = letter.dataset.letter; send({ cmd: 'history', head: S.head }); return; }
+    // 补全下拉
+    const sg = e.target.closest('[data-sg]');
+    if (sg) { e.preventDefault(); pickSuggest(Number(sg.dataset.sg)); return; }
+    // 改名弹层里挑旧标签
+    const pick = e.target.closest('[data-pick-tag]');
+    if (pick) {
+      $('tagFrom').value = pick.dataset.pickTag;
+      renderTagModal();
+      $('tagTo').focus();
+      return;
+    }
+    // 筛选条
+    const fDel = e.target.closest('[data-filter-del]');
+    if (fDel) { toggleFilterTag(fDel.dataset.filterDel); return; }
+    if (e.target.closest('[data-filter-mode]')) {
+      S.filterMode = S.filterMode === 'and' ? 'or' : 'and';
+      render();
+      doSearch();
+      return;
+    }
+    if (e.target.closest('#filterClear')) {
+      S.filterTags = [];
+      render();
+      doSearch();
+      return;
+    }
     const card = e.target.closest('[data-tag]');
-    if (card) { searchByTag(card.dataset.tag); return; }
+    if (card) { toggleFilterTag(card.dataset.tag); return; }
     const aDel = e.target.closest('[data-archive-del]');
     if (aDel) { send({ cmd: 'archive_del', path: aDel.dataset.archiveDel }); return; }
     const aOpen = e.target.closest('[data-archive-open]');
@@ -247,6 +308,11 @@ function wireEvents() {
 
   $('swapHistory').onclick = () => send({ cmd: 'swap_history' });
   $('btnUndo').onclick = () => send({ cmd: 'undo_rename' });
+  $('tagManage').onclick = openTagModal;
+  $('tagModalClose').onclick = closeTagModal;
+  $('tagRename').onclick = submitTagRename;
+  $('tagTo').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitTagRename(); } });
+  $('tagModal').addEventListener('click', (e) => { if (e.target.id === 'tagModal') closeTagModal(); });
   $('btnWatch').onclick = () => send({ cmd: 'watch', on: !S.watching });
   $('btnSimple').onclick = () => send({ cmd: 'simple', on: true });
   $('smExit').onclick = () => send({ cmd: 'simple', on: false });
@@ -278,8 +344,21 @@ function wireEvents() {
 
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) || '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-    if (e.key === 'ArrowRight') nextRow();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+    // ↑↓ 在结果里连续走，边看边打标签不用碰鼠标
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); moveRow(1); return; }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); moveRow(-1); return; }
+    if (e.key === ' ' || e.key === 'Spacebar') {
+      // 空格交给按钮/链接自己响应
+      if (tag === 'BUTTON' || tag === 'A') return;
+      e.preventDefault();
+      toggleCurrentCheck();
+      return;
+    }
+    if (e.key === 'Enter' && S.current) {
+      e.preventDefault();
+      $('tagInput').focus();
+    }
   });
 
   $('btnSettings') && ($('btnSettings').onclick = () => send({ cmd: 'toggle', key: 'withPath' }));
@@ -295,12 +374,20 @@ function rebuildViewsIfNeeded() {
   }
 }
 
-function nextRow() {
-  if (!S.current) return;
+/** 键盘上下移动当前行：没有选中时从第一条开始 */
+function moveRow(delta) {
   const list = visibleFiles();
-  const idx = list.findIndex((f) => f.path === S.current.path);
-  if (idx < 0 || idx + 1 >= list.length) return;
-  const next = list[idx + 1];
+  if (!list.length) return;
+  let idx = S.current ? list.findIndex((f) => f.path === S.current.path) : -1;
+  let next;
+  if (idx < 0) {
+    next = list[0];
+    idx = 0;
+  } else {
+    idx += delta;
+    if (idx < 0 || idx >= list.length) return;
+    next = list[idx];
+  }
   S.current = next;
   send({ cmd: 'select', path: next.path });
   // 第 idx 条所属页：0-based 索引除以每页条数，别用 idx+1（正好压页边界时会多跳一页）
@@ -308,6 +395,17 @@ function nextRow() {
   if (page !== S.page) S.page = page;
   render();
   const el = document.querySelector(`.row[data-path="${CSS.escape(next.path)}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
+}
+
+/** 空格：勾选/取消当前行（多选打标签用） */
+function toggleCurrentCheck() {
+  if (!S.current) return;
+  const p = S.current.path;
+  if (S.multi.has(p)) S.multi.delete(p);
+  else S.multi.add(p);
+  render();
+  const el = document.querySelector(`.row[data-path="${CSS.escape(p)}"]`);
   if (el) el.scrollIntoView({ block: 'nearest' });
 }
 

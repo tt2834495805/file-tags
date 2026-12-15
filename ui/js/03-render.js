@@ -2,12 +2,32 @@
 function render() {
   renderNavCounts();
   renderPageHead();
+  renderFilterBar();
   if (S.view === 'files') { rebuildViewsIfNeeded(); renderRows(); }
   else if (S.view === 'tags') renderTagView();
   renderArchivePop();
   renderDetail();
   renderStatus();
   renderSimple();
+}
+
+/** 活动筛选标签条：点标签累加到这里，× 移除，可切 AND / OR */
+function renderFilterBar() {
+  const bar = $('filterBar');
+  if (!bar) return;
+  if (!S.filterTags.length) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = S.filterTags
+    .map((t) => `<span class="chip on">${esc(t)}<button class="x" data-filter-del="${esc(t)}" title="移除筛选">×</button></span>`)
+    .join('')
+    + `<span class="fb-mode">
+        <button class="btn ghost sm" data-filter-mode="1">${S.filterMode === 'and' ? '同时满足' : '任一满足'}</button>
+        <button class="btn ghost sm" id="filterClear">清除</button>
+      </span>`;
 }
 
 function renderNavCounts() {
@@ -672,4 +692,139 @@ function removeInputToken(i) {
   renderTagTokens();
   filterHistory();
   $('tagInput').focus();
+}
+
+/* ---- 标签输入：非法字符校验 ---- */
+/* 标签会拼进文件名，这些字符 Windows 不允许，输入时就挡掉，别等到改名失败 */
+const BAD_TAG_CHARS = /[\\/:*?"<>|]/;
+
+function tagError() {
+  for (const t of inputTokens()) {
+    const m = t.match(BAD_TAG_CHARS);
+    if (m) return { tag: t, ch: m[0] };
+  }
+  return null;
+}
+
+function validateTagInput() {
+  const bad = tagError();
+  const input = $('tagInput');
+  const warn = $('tagWarn');
+  if (!input) return null;
+  input.classList.toggle('bad', !!bad);
+  if (warn) {
+    warn.hidden = !bad;
+    warn.textContent = bad ? `「${bad.tag}」里有 ${bad.ch}，文件名不能包含它（可换成全角符号）` : '';
+  }
+  const btn = $('btnAddTag');
+  if (btn) btn.disabled = !!bad;
+  return bad;
+}
+
+/* ---- 标签输入：自动补全 ---- */
+let SUG = { items: [], idx: -1 };
+
+function currentToken() {
+  const parts = ($('tagInput').value || '').split(/[\s,，、]+/);
+  return (parts[parts.length - 1] || '').trim();
+}
+
+/** 前缀 → 拼音首字母 → 包含，三档排序，同档按使用次数 */
+function suggestFor(token) {
+  const q = token.toLowerCase();
+  if (!q) return [];
+  const out = [];
+  for (const [t, n, py] of S.tags) {
+    const lt = (t || '').toLowerCase();
+    const lp = (py || '').toLowerCase();
+    let rank = -1;
+    if (lt.startsWith(q)) rank = 0;
+    else if (lp.startsWith(q)) rank = 1;
+    else if (lt.includes(q)) rank = 2;
+    if (rank < 0) continue;
+    out.push({ t, n, py, rank });
+  }
+  out.sort((a, b) => a.rank - b.rank || b.n - a.n);
+  return out.slice(0, 8);
+}
+
+function renderSuggest() {
+  const box = $('tagSuggest');
+  if (!box) return;
+  const items = suggestFor(currentToken());
+  SUG = { items, idx: items.length ? 0 : -1 };
+  if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = items.map((it, i) =>
+    `<div class="sug${i === SUG.idx ? ' on' : ''}" data-sg="${i}">
+       <span>${esc(it.t)}</span><span class="py">${esc(it.py || '')}</span><b>${it.n}</b>
+     </div>`).join('');
+}
+
+function moveSuggest(d) {
+  if (!SUG.items.length) return;
+  SUG.idx = (SUG.idx + d + SUG.items.length) % SUG.items.length;
+  box().querySelectorAll('.sug').forEach((el, i) => el.classList.toggle('on', i === SUG.idx));
+}
+
+function box() { return $('tagSuggest'); }
+
+function pickSuggest(i) {
+  const it = SUG.items[i];
+  if (!it) return;
+  const parts = ($('tagInput').value || '').split(/[\s,，、]+/).filter(Boolean);
+  parts.pop();
+  parts.push(it.t);
+  $('tagInput').value = parts.join(' ');
+  hideSuggest();
+  renderTagTokens();
+  validateTagInput();
+  filterHistory();
+  $('tagInput').focus();
+}
+
+function hideSuggest() {
+  const b = $('tagSuggest');
+  if (b) { b.hidden = true; b.innerHTML = ''; }
+  SUG = { items: [], idx: -1 };
+}
+
+/* ---- 标签改名 / 合并弹层 ---- */
+function openTagModal() {
+  $('tagFrom').value = '';
+  $('tagTo').value = '';
+  $('tagModal').hidden = false;
+  renderTagModal();
+}
+
+function closeTagModal() { $('tagModal').hidden = true; }
+
+function renderTagModal() {
+  $('tagModalList').innerHTML = S.tags.map(([t, n]) =>
+    `<span class="chip${$('tagFrom').value === t ? ' on' : ''}" data-pick-tag="${esc(t)}">${esc(t)}<b>${n}</b></span>`).join('')
+    || '<span class="cell-muted">还没有历史标签</span>';
+  updateTagModalCount();
+}
+
+function updateTagModalCount() {
+  const from = $('tagFrom').value;
+  const foot = $('tagModalCount');
+  if (!foot) return;
+  if (!from) { foot.textContent = ''; return; }
+  const n = S.files.filter((f) => (f.tags || []).includes(from)).length;
+  foot.textContent = `当前结果里有 ${n} 个文件带「${from}」`;
+}
+
+function submitTagRename() {
+  const from = $('tagFrom').value.trim();
+  const to = $('tagTo').value.trim();
+  if (!from) { toast('先在上面选一个旧标签', 'error'); return; }
+  if (!to) { toast('填一下新标签', 'error'); $('tagTo').focus(); return; }
+  const bad = to.match(BAD_TAG_CHARS);
+  if (bad) { toast(`新标签里有文件名的非法字符 ${bad[0]}`, 'error'); return; }
+  if (to === from) { toast('新旧标签一样', 'info'); return; }
+  const paths = S.files.filter((f) => (f.tags || []).includes(from)).map((f) => f.path);
+  if (!paths.length) { toast('当前结果里没有带这个标签的文件', 'error'); return; }
+  send({ cmd: 'rename_tag', from, to, paths });
+  closeTagModal();
 }

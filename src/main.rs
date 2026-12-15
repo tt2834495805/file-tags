@@ -763,6 +763,17 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
         // 撤销上一次改名：把那一批文件按反序改回原名
         "undo_rename" => tagops::undo_last(state, proxy),
 
+        // 标签改名/合并：当前搜索结果里带 [from] 的文件统一换成 [to]
+        "rename_tag" => {
+            let from = v.get("from").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let to = v.get("to").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let paths = str_list(&v, "paths");
+            if from.is_empty() || to.is_empty() || paths.is_empty() {
+                return;
+            }
+            tagops::rename_tag(from, to, paths, state, proxy);
+        }
+
         "open" => {
             if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
                 shell_open(p);

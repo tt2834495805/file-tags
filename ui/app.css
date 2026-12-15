@@ -775,3 +775,58 @@ body.simple-on .simple { display: flex !important; }
 .tag-tokens { margin-top: 6px; }
 .tag-tokens[hidden] { display: none; }
 .chip.tok { background: #fff; border-color: var(--accent-line); color: var(--accent); }
+
+/* ---------- 标签输入：非法字符提示与补全下拉 ---------- */
+.tag-editor { position: relative; }
+#tagInput.bad { border-color: var(--red); box-shadow: 0 0 0 3px rgba(239, 68, 68, .09); }
+.tag-warn { margin-top: 5px; font-size: 11px; line-height: 1.5; color: var(--red); }
+.suggest {
+  position: absolute; left: 0; right: 0; top: calc(100% - 2px); z-index: 70;
+  padding: 4px; max-height: 216px; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 16px 36px rgba(28, 22, 62, .16), 0 2px 6px rgba(28, 22, 62, .06);
+}
+.suggest[hidden] { display: none !important; }
+.suggest .sug {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px; border-radius: 7px; font-size: 12px; color: var(--text); cursor: pointer;
+}
+.suggest .sug.on, .suggest .sug:hover { background: var(--accent-soft); color: var(--accent); }
+.suggest .sug span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest .sug .py { font-size: 10px; color: var(--muted); }
+.suggest .sug b { margin-left: auto; font-size: 10px; font-weight: 600; color: var(--muted); }
+
+/* ---------- 活动筛选标签条 ---------- */
+.filterbar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 0 1px 8px; }
+.filterbar .fb-mode { margin-left: auto; display: flex; gap: 4px; }
+.filterbar .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.filterbar .chip.on .x { color: rgba(255, 255, 255, .8); }
+.filterbar .chip.on .x:hover { color: #fff; }
+
+/* ---------- 标签改名弹层 ---------- */
+.modal {
+  position: fixed; inset: 0; z-index: 130;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(22, 18, 44, .34);
+}
+.modal[hidden] { display: none !important; }
+.modal-card {
+  width: 460px; max-width: calc(100vw - 56px);
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+  background: var(--panel); border-radius: 14px;
+  box-shadow: 0 26px 60px rgba(20, 16, 45, .3);
+}
+.modal-head { display: flex; align-items: center; }
+.modal-head h3 { margin: 0; font-size: 13.5px; }
+.modal-head .icon-btn { margin-left: auto; }
+.modal-hint { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+#tagModalList { max-height: 200px; }
+.modal-form { display: flex; align-items: center; gap: 8px; }
+.modal-form input {
+  flex: 1 1 0; min-width: 0; height: 30px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel-2); font-size: 12px; color: var(--text);
+}
+.modal-form input:focus { outline: none; border-color: var(--accent-line); background: #fff; }
+.m-arrow { color: var(--muted); font-size: 12px; }
+.modal-foot { min-height: 14px; font-size: 11px; color: var(--muted); }

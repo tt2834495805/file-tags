@@ -20,6 +20,60 @@ struct RenamePlan {
     to_name: String,
 }
 
+/// 标签会直接拼进文件名，这些字符在 Windows 文件名里非法
+const BAD_TAG_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+fn bad_tag(tags: &[String]) -> Option<(String, char)> {
+    for t in tags {
+        if let Some(c) = t.chars().find(|c| BAD_TAG_CHARS.contains(c)) {
+            return Some((t.clone(), c));
+        }
+    }
+    None
+}
+
+/// 逐个改名，失败就按反序把已经改好的回滚。
+/// 返回 (改动列表, 错误, 成功改动的 (原路径, 新路径))
+fn execute_plans(plans: &[RenamePlan]) -> (Vec<Value>, Vec<String>, Vec<(String, String)>) {
+    let mut changes: Vec<Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut done: Vec<(String, String)> = Vec::new();
+    let mut rollback_failed = 0usize;
+
+    for plan in plans {
+        let name = file_name_of(&plan.from);
+        if plan.to_name == name {
+            // 标签没变化，视为成功（不需要改名）
+            continue;
+        }
+        match rename_with_retry(&plan.from, &plan.to_name) {
+            Ok(new_path) => {
+                done.push((plan.from.clone(), new_path.clone()));
+                changes.push(json!([plan.from, new_path]));
+            }
+            Err(e) => {
+                errors.push(e);
+                for (old, new) in done.iter().rev() {
+                    let old_name = file_name_of(old);
+                    if try_rename(new, &old_name).is_err() {
+                        rollback_failed += 1;
+                    }
+                }
+                if rollback_failed == 0 {
+                    changes.clear();
+                    done.clear();
+                    errors.push("已回滚，文件保持原样".to_string());
+                } else {
+                    errors.push(format!("回滚有 {rollback_failed} 个失败，请手工核对"));
+                }
+                break;
+            }
+        }
+    }
+
+    (changes, errors, done)
+}
+
 /// 先整体预演：文件在不在、是不是只读、目标名会不会撞车。
 /// 有任何一条不通过就一个文件都不动，避免"改了一半停住"。
 fn plan_renames(
@@ -47,29 +101,9 @@ fn plan_renames(
         }
 
         let src = Path::new(path);
-        match fs::metadata(src) {
-            Ok(m) if m.permissions().readonly() => {
-                errors.push(format!("{name}：文件只读"));
-                continue;
-            }
-            Ok(_) => {}
-            Err(_) => {
-                errors.push(format!("{name}：文件不存在或无权访问"));
-                continue;
-            }
-        }
-        match src.parent() {
-            Some(dir) => {
-                let target = dir.join(&new_name);
-                if target.exists() {
-                    errors.push(format!("{new_name}：同名文件已存在"));
-                    continue;
-                }
-            }
-            None => {
-                errors.push(format!("{name}：路径无效"));
-                continue;
-            }
+        if let Err(e) = ready_to_rename(src, &name, &new_name) {
+            errors.push(e);
+            continue;
         }
         plans.push(RenamePlan {
             from: path.clone(),
@@ -78,6 +112,25 @@ fn plan_renames(
     }
 
     (plans, errors)
+}
+
+/// 能不能改名：文件在不在、是不是只读、目标名会不会撞车
+fn ready_to_rename(src: &Path, name: &str, new_name: &str) -> Result<(), String> {
+    match fs::metadata(src) {
+        Ok(m) if m.permissions().readonly() => return Err(format!("{name}：文件只读")),
+        Ok(_) => {}
+        Err(_) => return Err(format!("{name}：文件不存在或无权访问")),
+    }
+    match src.parent() {
+        Some(dir) => {
+            let target = dir.join(new_name);
+            if target.exists() {
+                return Err(format!("{new_name}：同名文件已存在"));
+            }
+        }
+        None => return Err(format!("{name}：路径无效")),
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_tags(
@@ -92,8 +145,26 @@ pub(crate) fn apply_tags(
         .map(|s| s.store.tag_on_head)
         .unwrap_or(true);
 
-    let mut changes: Vec<Value> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
+    // 标签最后会拼进文件名，Windows 文件名里这些字符非法。
+    // 前端已经拦了一道，这里是兜底：真收到了也别去动文件。
+    if let Some((tag, c)) = bad_tag(&tags) {
+        let history = state
+            .lock()
+            .map(|s| history_json(&s.store))
+            .unwrap_or_else(|_| json!([]));
+        emit(
+            proxy,
+            json!({
+                "type": "tagged",
+                "changes": [],
+                "history": history,
+                "file": Value::Null,
+                "text": format!("标签「{}」里有非法字符 {}，文件名不能包含它", tag, c),
+                "level": "error",
+            }),
+        );
+        return;
+    }
 
     // 预演：只要有一个文件不能改，就整体不动
     let (plans, plan_errors) = plan_renames(&paths, &tags, add, on_head);
@@ -117,38 +188,7 @@ pub(crate) fn apply_tags(
     }
 
     // 执行；中途失败就把已经改的按反序改回去
-    let mut done: Vec<(String, String)> = Vec::new();
-    let mut rollback_failed = 0usize;
-    for plan in &plans {
-        let name = file_name_of(&plan.from);
-        if plan.to_name == name {
-            // 标签没变化，视为成功（不需要改名）
-            continue;
-        }
-        match rename_with_retry(&plan.from, &plan.to_name) {
-            Ok(new_path) => {
-                done.push((plan.from.clone(), new_path.clone()));
-                changes.push(json!([plan.from, new_path]));
-            }
-            Err(e) => {
-                errors.push(e);
-                // 反序回滚，尽量回到操作前的状态
-                for (old, new) in done.iter().rev() {
-                    let old_name = file_name_of(old);
-                    if try_rename(new, &old_name).is_err() {
-                        rollback_failed += 1;
-                    }
-                }
-                if rollback_failed == 0 {
-                    changes.clear();
-                    errors.push("已回滚，文件保持原样".to_string());
-                } else {
-                    errors.push(format!("回滚有 {rollback_failed} 个失败，请手工核对"));
-                }
-                break;
-            }
-        }
-    }
+    let (changes, errors, done) = execute_plans(&plans);
 
     let history;
     let current;
@@ -251,6 +291,95 @@ pub(crate) fn undo_last(state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<Use
             "file": Value::Null,
             "text": text,
             "level": if failed.is_empty() { "ok" } else { "error" },
+        }),
+    );
+}
+
+/// 把一批文件上的 `[from]` 整体换成 `[to]`。
+///
+/// 标签存在文件名里，所以"标签改名"本质是文本替换：位置不变，其它标签不受影响。
+/// 影响范围只限当前搜索结果里带这个标签的文件——不做全盘扫描，避免误伤。
+pub(crate) fn rename_tag(
+    from: String,
+    to: String,
+    paths: Vec<String>,
+    state: &Arc<Mutex<AppState>>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let from = from.trim().to_string();
+    let to = to.trim().to_string();
+    if from.is_empty() || to.is_empty() || from == to {
+        return;
+    }
+    if let Some(c) = to.chars().find(|c| BAD_TAG_CHARS.contains(c)) {
+        crate::toast(proxy, &format!("新标签里有非法字符 {c}"), "error");
+        return;
+    }
+
+    let needle = format!("[{from}]");
+    let repl = format!("[{to}]");
+    let mut plans: Vec<RenamePlan> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for path in &paths {
+        let name = file_name_of(path);
+        if !name.contains(&needle) {
+            continue;
+        }
+        let new_name = name.replace(&needle, &repl);
+        if let Err(e) = ready_to_rename(Path::new(path), &name, &new_name) {
+            errors.push(e);
+            continue;
+        }
+        plans.push(RenamePlan {
+            from: path.clone(),
+            to_name: new_name,
+        });
+    }
+
+    if !errors.is_empty() {
+        emit(
+            proxy,
+            json!({
+                "type": "tagged",
+                "changes": [],
+                "history": Value::Null,
+                "file": Value::Null,
+                "text": format!("未改动任何文件：{}", errors[0]),
+                "level": "error",
+            }),
+        );
+        return;
+    }
+    if plans.is_empty() {
+        crate::toast(proxy, "当前结果里没有带这个标签的文件", "info");
+        return;
+    }
+
+    let (changes, exec_errors, done) = execute_plans(&plans);
+    let mut history = Value::Null;
+    if let Ok(mut st) = state.lock() {
+        if exec_errors.is_empty() {
+            st.store.merge_tag(&from, &to);
+            let _ = st.store.save();
+            push_undo(&mut st, done);
+        }
+        history = history_json(&st.store);
+    }
+
+    let text = if exec_errors.is_empty() {
+        format!("已把 {} 个文件的标签「{}」改为「{}」", changes.len(), from, to)
+    } else {
+        format!("改名失败：{}", exec_errors[0])
+    };
+    emit(
+        proxy,
+        json!({
+            "type": "tagged",
+            "changes": changes,
+            "history": history,
+            "file": Value::Null,
+            "text": text,
+            "level": if exec_errors.is_empty() { "ok" } else { "error" },
         }),
     );
 }

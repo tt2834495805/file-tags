@@ -43,6 +43,16 @@ function baseName(p) {
 
 function visibleFiles() {
   let list = S.files.slice();
+  // 筛选标签在客户端做：这台机器的 Everything 开了「匹配短语」，
+  // 多词空格 AND 会直接返回 0 条，所以只把标签当 OR 查询丢给它，AND 自己算。
+  if (S.filterTags && S.filterTags.length) {
+    list = list.filter((f) => {
+      const t = f.tags || [];
+      return S.filterMode === 'and'
+        ? S.filterTags.every((x) => t.includes(x))
+        : S.filterTags.some((x) => t.includes(x));
+    });
+  }
   if (S.filter === 'tagged') list = list.filter((f) => f.tags && f.tags.length);
   if (S.filter === 'untagged') list = list.filter((f) => !f.tags || !f.tags.length);
   const { key, dir } = S.sort;

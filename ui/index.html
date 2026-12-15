@@ -134,6 +134,9 @@
         <div class="pop" id="archivePop" hidden></div>
       </div>
 
+      <!-- 活动筛选标签：点历史/文件标签会加到这里，和关键词一起搜 -->
+      <div class="filterbar" id="filterBar" hidden></div>
+
       <div class="content">
         <section class="card list-card">
           <div class="thead" id="tableHead">
@@ -196,6 +199,8 @@
                   <button class="btn primary sm" id="btnAddTag">添加</button>
                 </div>
                 <div class="chips tag-tokens" id="tagTokens" hidden></div>
+                <div class="tag-warn" id="tagWarn" hidden></div>
+                <div class="suggest" id="tagSuggest" hidden></div>
               </div>
 
               <div class="sec-title">
@@ -213,6 +218,7 @@
             <div class="sec-title">
               历史标签
               <a class="link" id="swapHistory">切换</a>
+              <a class="link" id="tagManage" title="标签改名 / 合并">改名</a>
             </div>
             <div class="letters" id="letters"></div>
             <div class="chips scroll" id="historyTags"></div>
@@ -268,6 +274,25 @@
     <div class="chips" id="smFixed"></div>
     <div class="sec-title">常用历史标签</div>
     <div class="chips scroll tall" id="smHistory"></div>
+  </div>
+
+  <!-- 标签改名 / 合并 -->
+  <div class="modal" id="tagModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>标签改名 / 合并</h3>
+        <button class="icon-btn" id="tagModalClose" title="关闭">×</button>
+      </div>
+      <p class="modal-hint">点上面任意标签作为「旧标签」，再填新名字。只改当前搜索结果里带这个标签的文件。</p>
+      <div class="chips scroll" id="tagModalList"></div>
+      <div class="modal-form">
+        <input id="tagFrom" placeholder="旧标签" spellcheck="false" readonly />
+        <span class="m-arrow">→</span>
+        <input id="tagTo" placeholder="新标签" spellcheck="false" />
+        <button class="btn primary sm" id="tagRename">确定</button>
+      </div>
+      <div class="modal-foot" id="tagModalCount"></div>
+    </div>
   </div>
 
   <div class="toasts" id="toasts"></div>

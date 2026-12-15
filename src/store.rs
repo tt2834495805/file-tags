@@ -181,6 +181,15 @@ impl Store {
         list
     }
 
+    /// 标签改名：把 from 的计数并进 to，然后把 from 删掉
+    pub fn merge_tag(&mut self, from: &str, to: &str) {
+        for map in [&mut self.history_a, &mut self.history_b] {
+            if let Some(n) = map.remove(from) {
+                *map.entry(to.to_string()).or_insert(0) += n;
+            }
+        }
+    }
+
     pub fn swap_history(&mut self) {
         std::mem::swap(&mut self.history_a, &mut self.history_b);
     }

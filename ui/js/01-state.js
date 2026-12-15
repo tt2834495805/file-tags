@@ -13,6 +13,8 @@ const S = {
   sort: { key: 'name', dir: 1 },
   tags: [],
   head: '*',
+  filterTags: [],       // 点历史/文件标签累加的筛选条件
+  filterMode: 'and',    // and：同时满足；or：任一满足
   settings: {},
   fixedTags: [],
   archivePaths: [],
