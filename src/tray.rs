@@ -19,10 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_RIGHTBUTTON, WM_COMMAND, WM_CONTEXTMENU,
+    MF_SEPARATOR, MF_STRING, MSG, TPM_RIGHTBUTTON, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER, WINDOW_EX_STYLE,
     WNDCLASS_STYLES, WNDCLASSW, WS_POPUP,
 };
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 
 use crate::UserEvent;
 
@@ -198,6 +199,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if show != 0 && msg == show {
         send(UserEvent::ShowWindow);
         return LRESULT(0);
+    }
+    // 带路径启动时，路径通过 WM_COPYDATA 传过来
+    if msg == WM_COPYDATA {
+        let cds = &*(lp.0 as *const COPYDATASTRUCT);
+        if cds.dwData == 0x4654_4147 && !cds.lpData.is_null() && cds.cbData > 1 {
+            let bytes =
+                std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+            let wide: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let path = String::from_utf16_lossy(&wide);
+            if !path.trim().is_empty() {
+                send(UserEvent::ShowWindow);
+                send(UserEvent::Detected(path, "打开方式".to_string()));
+            }
+        }
+        return LRESULT(1);
     }
     match msg {
         WM_TRAY => {

@@ -135,15 +135,36 @@ pub fn instance_name() -> String {
     }
 }
 
-/// 执行搜索，返回文件全路径列表。
+/// 执行搜索，返回文件全路径列表（一次性拿全，给不需要逐步出结果的调用方）。
 pub fn search(es: &PathBuf, opts: &SearchOpts) -> Result<Vec<String>, String> {
-    let limit = if opts.limit == 0 { 4000 } else { opts.limit };
+    let mut out = Vec::new();
+    search_stream(es, opts, 4000, |batch| {
+        out.extend_from_slice(batch);
+        true
+    })?;
+    Ok(out)
+}
+
+/// 流式搜索：每攒够一批就回调一次，回调返回 false 就中止（换搜索词、用户取消）。
+/// 返回实际吐出的条数。
+///
+/// 这样前端不用等 es.exe 把几万行吐完才看到东西 —— 首屏几十条就够用了。
+pub fn search_stream<F>(
+    es: &PathBuf,
+    opts: &SearchOpts,
+    limit: usize,
+    mut on_batch: F,
+) -> Result<usize, String>
+where
+    F: FnMut(&[String]) -> bool,
+{
+    let limit = if limit == 0 { usize::MAX } else { limit };
 
     // 只搜一层需要一个"基准目录"：优先用搜索词里写的路径，其次用调用方给的目录
     // （当前选中的文件所在目录）。两者都没有时不做一层限制，免得搜出空结果。
     //
     // 注意：不开一层时搜索词必须原样交给 es —— 目录前缀本身就是合法的 Everything 语法，
-    // 如果这时把它拆掉（query 变空）会变成"全盘返回"，实测会吐 4000 条无关文件。
+    // 如果这时把它拆掉（query 变空）会变成"全盘返回"，实测会吐几千条无关文件。
     let (from_query, rest) = split_scope(&opts.query);
     let mut opts = opts.clone();
     if opts.one_layer {
@@ -167,17 +188,25 @@ pub fn search(es: &PathBuf, opts: &SearchOpts) -> Result<Vec<String>, String> {
         "未连接到 Everything：请确认它正在运行，且 es.exe 与它版本匹配".to_string()
     })?;
 
-    let mut result = collect(es, &instance, opts, limit);
+    let mut emitted = 0usize;
+    let mut result = collect(es, &instance, opts, limit, &mut |batch| {
+        emitted += batch.len();
+        on_batch(batch)
+    });
 
-    // Everything 可能中途重启，实例失效时清缓存再探一次
+    // Everything 可能中途重启，实例失效时清缓存再探一次。
+    // 已经吐出去的结果收不回来，所以只在"一条都还没发"时重试。
     if let Err(ref e) = result {
-        if e.starts_with("Error 8") {
+        if e.starts_with("Error 8") && emitted == 0 {
             reset();
             instance = resolve(es).ok_or_else(|| "Everything IPC 连接失败".to_string())?;
-            result = collect(es, &instance, opts, limit);
+            result = collect(es, &instance, opts, limit, &mut |batch| {
+                emitted += batch.len();
+                on_batch(batch)
+            });
         }
     }
-    result
+    result.map(|_| emitted)
 }
 
 /// 从搜索词里拆出基准目录：`D:\soft *.exe` → (Some("D:\soft"), "*.exe")，
@@ -249,13 +278,17 @@ fn looks_like_path(tok: &str) -> bool {
         || t.starts_with("\\\\")
 }
 
-/// 真正跑一次 es.exe：逐行读，读满上限就掐断进程。
+/// 真正跑一次 es.exe：逐行读，每攒够 `CHUNK` 条就交给 sink；读满上限或 sink 叫停就收手。
 fn collect(
     es: &PathBuf,
     instance: &str,
     opts: &SearchOpts,
     limit: usize,
-) -> Result<Vec<String>, String> {
+    sink: &mut dyn FnMut(&[String]) -> bool,
+) -> Result<usize, String> {
+    /// 一次回调带多少条：够填满一屏，又不会让首条等太久
+    const CHUNK: usize = 120;
+
     // 直接起进程、参数逐个传，不走 cmd 拼字符串：路径里有引号/空格时 cmd 很容易解析错
     let mut cmd = Command::new(es);
     if !instance.is_empty() {
@@ -275,7 +308,9 @@ fn collect(
 
     let mut child = cmd.spawn().map_err(|e| format!("启动 es.exe 失败: {e}"))?;
 
-    let mut list: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    let mut pending: Vec<String> = Vec::new();
+    let mut stopped = false;
     if let Some(stdout) = child.stdout.take() {
         let mut reader = BufReader::new(stdout);
         let mut buf: Vec<u8> = Vec::new();
@@ -297,8 +332,17 @@ fn collect(
                 let _ = child.wait();
                 return Err(line.to_string());
             }
-            list.push(line.to_string());
-            if list.len() >= limit {
+            pending.push(line.to_string());
+            total += 1;
+            if pending.len() >= CHUNK {
+                if !sink(&pending) {
+                    stopped = true;
+                    let _ = child.kill();
+                    break;
+                }
+                pending.clear();
+            }
+            if total >= limit {
                 // 结果可能上百万条，读够就停，别等它吐完
                 let _ = child.kill();
                 break;
@@ -306,8 +350,12 @@ fn collect(
         }
     }
 
+    if !pending.is_empty() && !stopped {
+        sink(&pending);
+    }
+
     // 空结果时把 stderr（es 的错误信息写在那边）带回去，避免把失败当成"没搜到"
-    if list.is_empty() {
+    if total == 0 && !stopped {
         let _ = child.wait();
         if let Some(mut err) = child.stderr.take() {
             let mut raw = Vec::new();
@@ -323,7 +371,7 @@ fn collect(
     }
 
     if std::env::var("FT_DEBUG").is_ok() {
-        let log = format!("query={:?} limit={} got={}\n", opts.query, limit, list.len());
+        let log = format!("query={:?} limit={} got={}\n", opts.query, limit, total);
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -331,7 +379,7 @@ fn collect(
             .and_then(|mut f| std::io::Write::write_all(&mut f, log.as_bytes()));
     }
 
-    Ok(list)
+    Ok(total)
 }
 
 /// Everything 是否可用（能连上任意实例即视为可用）。

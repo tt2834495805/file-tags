@@ -10,6 +10,12 @@ $env:RUSTUP_HOME = "$rust\rustup"
 $env:CARGO_HOME  = "$rust\cargo"
 $env:PATH = "$mingw\binutils\mingw64\bin;$mingw\deps\mingw64\bin;$rust\cargo\bin;" + $env:PATH
 
+# 以下三项本来写在 .cargo/config.toml 里，但那会让 CI / 别人的机器编不动，
+# 所以挪到构建脚本里用环境变量传。
+$env:CARGO_TARGET_DIR = "$envi\rust\target\file-tags"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "$rust\rustup\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\rust-lld.exe"
+$env:RUSTFLAGS = "-C link-self-contained=yes"
+
 Push-Location $root
 try {
     & "$rust\cargo\bin\cargo.exe" build --release

@@ -1,14 +1,8 @@
+# 只放可移植的设置（镜像源）。机器相关的路径、链接器都在 build.ps1 里用环境变量传入，
+# 否则 CI 或别人一 clone 就编不动。
+
 [source.crates-io]
 replace-with = "rsproxy-sparse"
 
 [source.rsproxy-sparse]
 registry = "sparse+https://rsproxy.cn/index/"
-
-# 依赖与编译产物都放在 D:\000\dev\envi 下，不污染代码目录
-[build]
-target-dir = "D:/000/dev/envi/rust/target/file-tags"
-
-# 没有装 MSVC/VS，用 rust 自带的 rust-lld + self-contained CRT 链接 windows-gnu
-[target.x86_64-pc-windows-gnu]
-linker = "D:/000/dev/envi/rust/rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/x86_64-pc-windows-gnu/bin/rust-lld.exe"
-rustflags = ["-C", "link-self-contained=yes"]

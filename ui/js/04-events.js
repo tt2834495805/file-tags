@@ -1,0 +1,339 @@
+/* ---------------- 交互 ---------------- */
+
+/* 打字时按当前这一段筛历史标签：支持汉字片段和拼音首字母（sb → 社保） */
+function filterHistory() {
+  const active = document.activeElement;
+  let token = '';
+  if (active && (active.id === 'tagInput' || active.id === 'smInput')) {
+    token = active.value.split(/[\s,，、]+/).pop().trim().toLowerCase();
+  }
+  document.querySelectorAll('#historyTags .chip, #smHistory .chip').forEach((c) => {
+    if (!token) { c.classList.remove('hide'); return; }
+    const t = (c.dataset.tag || '').toLowerCase();
+    const py = (c.dataset.py || '').toLowerCase();
+    c.classList.toggle('hide', !(t.includes(token) || py.startsWith(token)));
+  });
+}
+
+function doSearch() {
+  const q = $('searchInput').value.trim();
+  S.query = q;
+  S.page = 1;
+  if (S.view !== 'files') { S.view = 'files'; render(); }
+  if (!q) { S.files = []; S.searching = false; S.truncated = false; render(); return; }
+  // 只搜一层需要基准目录：搜索词里写了路径就不用管，否则取当前选中文件所在目录
+  let scope = '';
+  if (S.settings.oneLayer && !/[A-Za-z]:\\|\\\\/.test(q)) {
+    scope = dirOf(S.current && S.current.path);
+    if (!scope) {
+      toast('只搜一层：先在左侧选中一个文件，或在搜索框里写目录路径', 'error');
+    }
+  }
+  S.scope = scope;
+  S.searching = true;
+  S.truncated = false;
+  renderStatus();
+  $('rows').innerHTML = '<div class="empty">正在搜索…</div>';
+  send({ cmd: 'search', q, withPath: !!S.settings.withPath, oneLayer: !!S.settings.oneLayer, scope });
+}
+
+/** 取路径的父目录（Windows 反斜杠） */
+function dirOf(path) {
+  if (!path) return '';
+  const i = path.lastIndexOf('\\');
+  return i > 2 ? path.slice(0, i) : '';
+}
+
+function addTags(tags) {
+  if (!tags.length) return;
+  const paths = S.multi.size ? [...S.multi] : (S.current ? [S.current.path] : []);
+  if (!paths.length) { toast('先选中一个文件', 'error'); return; }
+  send({ cmd: 'add_tags', paths, tags });
+}
+
+/** 简洁模式只认「当前这一个文件」：不走 S.multi，免得把正常模式里勾选的一堆文件一起改了 */
+function addTagsSimple(tags) {
+  if (!tags || !tags.length) return;
+  if (!S.current) { toast('先选中一个文件', 'error'); return; }
+  send({ cmd: 'add_tags', paths: [S.current.path], tags });
+}
+
+/** 点标签 → 回填搜索框（多个标签按空格叠加），并立刻切回文件视图搜索 */
+function searchByTag(tag) {
+  if (!tag) return;
+  const cur = $('searchInput').value.trim();
+  const words = cur ? cur.split(/\s+/).filter(Boolean) : [];
+  if (!words.includes(tag)) words.push(tag);
+  S.view = 'files';
+  S.page = 1;
+  S.filter = 'all';
+  render();
+  $('searchInput').value = words.join(' ');
+  doSearch();
+}
+
+function wireEvents() {
+  document.querySelectorAll('.nav-item[data-view]').forEach((b) => {
+    b.onclick = () => {
+      S.view = b.dataset.view;
+      if (b.dataset.filter) S.filter = b.dataset.filter;
+      S.page = 1;
+      if (S.view === 'tags') send({ cmd: 'history', head: S.head });
+      render();
+      rebuildViewsIfNeeded();
+    };
+  });
+
+  document.querySelectorAll('#segFilter .seg-item').forEach((b) => {
+    b.onclick = () => { S.filter = b.dataset.filter; S.page = 1; render(); };
+  });
+
+  $('btnArchive').onclick = () => toggleArchivePop();
+  // 点面板外 / 按 Esc 关掉收藏路径面板
+  document.addEventListener('click', (e) => {
+    const box = $('archivePop');
+    if (!box || box.hidden) return;
+    if (box.contains(e.target) || e.target.closest('#btnArchive')) return;
+    toggleArchivePop(false);
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleArchivePop(false); });
+
+  $('btnSearch').onclick = doSearch;
+  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.files = []; S.current = null; S.multi.clear(); render(); };
+  $('btnRescan').onclick = doSearch;
+  $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+
+  $('rows').addEventListener('click', (e) => {
+    const check = e.target.closest('input[data-check]');
+    if (check) {
+      const p = check.dataset.check;
+      check.checked ? S.multi.add(p) : S.multi.delete(p);
+      render();
+      return;
+    }
+    const op = e.target.closest('[data-op]');
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const path = row.dataset.path;
+    if (op) {
+      const action = op.dataset.op;
+      if (action === 'open') send({ cmd: 'open', path });
+      else if (action === 'reveal') send({ cmd: 'reveal', path });
+      else send({ cmd: 'strip', path });
+      return;
+    }
+    S.current = S.files.find((f) => f.path === path) || null;
+    send({ cmd: 'select', path });
+    render();
+  });
+
+  $('checkAll').onchange = (e) => {
+    const list = visibleFiles().slice((S.page - 1) * S.size, S.page * S.size);
+    list.forEach((f) => e.target.checked ? S.multi.add(f.path) : S.multi.delete(f.path));
+    render();
+  };
+
+  document.querySelectorAll('.th.sortable').forEach((th) => {
+    th.onclick = () => {
+      const key = th.dataset.sort;
+      S.sort = { key, dir: S.sort.key === key ? -S.sort.dir : 1 };
+      render();
+    };
+  });
+
+  bindPager();
+
+  $('btnAddTag').onclick = () => {
+    const raw = $('tagInput').value;
+    const tags = raw.replace(/[\[\]]/g, ' ').split(/[\s,，、]+/).filter(Boolean);
+    $('tagInput').value = '';
+    addTags(tags);
+    $('tagInput').focus();
+  };
+  $('tagInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('btnAddTag').click(); } });
+  $('tagInput').addEventListener('input', filterHistory);
+
+  $('nameInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && S.current) {
+      const name = $('nameInput').value.trim();
+      if (name && name !== S.current.name) send({ cmd: 'rename', path: S.current.path, name });
+    }
+  });
+
+  $('btnOpen').onclick = () => S.current && send({ cmd: 'open', path: S.current.path });
+  $('btnReveal').onclick = () => S.current && send({ cmd: 'reveal', path: S.current.path });
+  $('preview').onclick = (e) => {
+    if (e.target.closest('.pv-stop')) return;
+    if ($('preview').dataset.mode === 'playing') return;
+    openView();
+  };
+  $('viewClose').onclick = closeView;
+  $('viewSys').onclick = () => S.current && send({ cmd: 'open', path: S.current.path });
+  $('viewVideo').onerror = () => {
+    const v = $('viewVideo');
+    if (!v.getAttribute('src')) return;
+    $('viewTip').textContent = '这个视频的编码 WebView2 解不了（常见于 mkv / avi / rmvb），点「系统程序」交给本地播放器。';
+  };
+  $('viewLayer').addEventListener('click', (e) => {
+    if (e.target.id === 'viewLayer' || e.target.classList.contains('view-stage')) closeView();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('viewLayer').hidden) { e.stopPropagation(); closeView(); }
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    const add = e.target.closest('[data-add-tag]');
+    if (add) {
+      let tag = add.dataset.addTag;
+      if (tag === '__today__') {
+        const d = new Date();
+        tag = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
+      if (!tag) return;
+      // 简洁模式是「一边看一边打标签」，点一下就该落到当前文件上。
+      // 以前这里不分场景一律写进 #tagInput —— 那是正常模式里的隐藏输入框，
+      // 在简洁模式下点完毫无反应（既看不到回显，也没加到文件）。
+      if (document.body.classList.contains('simple-on')) {
+        addTagsSimple([tag]);
+        return;
+      }
+      if (S.settings.tagCache) {
+        const input = $('tagInput');
+        input.value = (input.value ? input.value + ' ' : '') + tag;
+        input.focus();
+      } else {
+        addTags([tag]);
+      }
+      return;
+    }
+    const del = e.target.closest('[data-del-tag]');
+    if (del && S.current) { send({ cmd: 'del_tag', path: S.current.path, tag: del.dataset.delTag }); return; }
+    const letter = e.target.closest('[data-letter]');
+    if (letter) { S.head = letter.dataset.letter; send({ cmd: 'history', head: S.head }); return; }
+    const card = e.target.closest('[data-tag]');
+    if (card) { searchByTag(card.dataset.tag); return; }
+    const aDel = e.target.closest('[data-archive-del]');
+    if (aDel) { send({ cmd: 'archive_del', path: aDel.dataset.archiveDel }); return; }
+    const aOpen = e.target.closest('[data-archive-open]');
+    if (aOpen) { send({ cmd: 'open', path: aOpen.dataset.archiveOpen }); return; }
+    const aSearch = e.target.closest('[data-archive-search]');
+    const aRow = e.target.closest('[data-archive-row]');
+    const dir = aSearch ? aSearch.dataset.archiveSearch : (aRow ? aRow.dataset.archiveRow : '');
+    if (dir) {
+      S.view = 'files';
+      // 尾斜杠用目录前缀匹配（带引号反而匹配不到，实测 es 里 "D:\dir" 是 0 条）
+      $('searchInput').value = dir.replace(/[\\/]+$/, '') + '\\';
+      toggleArchivePop(false);
+      doSearch();
+      return;
+    }
+  });
+
+  $('swapHistory').onclick = () => send({ cmd: 'swap_history' });
+  $('btnWatch').onclick = () => send({ cmd: 'watch', on: !S.watching });
+  $('btnSimple').onclick = () => send({ cmd: 'simple', on: true });
+  $('smExit').onclick = () => send({ cmd: 'simple', on: false });
+  $('smMini').onclick = () => {
+    const on = !document.body.classList.contains('simple-mini');
+    S.settings.simpleMini = on;
+    applyMini(on);
+    send({ cmd: 'simple_mini', on });
+  };
+  $('swHead').onchange = (e) => send({ cmd: 'set', key: 'tagOnHead', value: e.target.checked });
+  $('swCache').onchange = (e) => send({ cmd: 'set', key: 'tagCache', value: e.target.checked });
+  $('swPreview').onchange = (e) => { send({ cmd: 'set', key: 'openPreview', value: e.target.checked }); if (e.target.checked && S.current) send({ cmd: 'select', path: S.current.path }); };
+
+  $('smAdd').onclick = () => {
+    const raw = $('smInput').value;
+    const tags = raw.replace(/[\[\]]/g, ' ').split(/[\s,，、]+/).filter(Boolean);
+    $('smInput').value = '';
+    addTagsSimple(tags);
+  };
+  $('smInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('smAdd').click(); });
+  $('smInput').addEventListener('input', filterHistory);
+
+  document.querySelectorAll('[data-win]').forEach((b) => {
+    b.onclick = () => send({ cmd: 'window', action: b.dataset.win });
+  });
+  $('titlebar').addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('[data-win]')) send({ cmd: 'window', action: 'drag' });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === 'ArrowRight') nextRow();
+  });
+
+  $('btnSettings') && ($('btnSettings').onclick = () => send({ cmd: 'toggle', key: 'withPath' }));
+  $('btnWithPath').onclick = () => send({ cmd: 'toggle', key: 'withPath' });
+  $('btnOneLayer').onclick = () => send({ cmd: 'toggle', key: 'oneLayer' });
+}
+
+function rebuildViewsIfNeeded() {
+  const card = document.querySelector('.list-card');
+  if (S.view === 'files' && !card.querySelector('.tbody')) {
+    card.innerHTML = originalListMarkup;
+    wireTable();
+  }
+}
+
+function nextRow() {
+  if (!S.current) return;
+  const list = visibleFiles();
+  const idx = list.findIndex((f) => f.path === S.current.path);
+  if (idx < 0 || idx + 1 >= list.length) return;
+  const next = list[idx + 1];
+  S.current = next;
+  send({ cmd: 'select', path: next.path });
+  // 第 idx 条所属页：0-based 索引除以每页条数，别用 idx+1（正好压页边界时会多跳一页）
+  const page = Math.floor(idx / S.size) + 1;
+  if (page !== S.page) S.page = page;
+  render();
+  const el = document.querySelector(`.row[data-path="${CSS.escape(next.path)}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
+}
+
+/** 翻页按钮。表格区被标签视图替换后会重建 DOM，必须能重新绑一次 */
+function bindPager() {
+  const prev = $('pgPrev');
+  const next = $('pgNext');
+  if (!prev || !next) return;
+  prev.onclick = () => { if (S.page > 1) { S.page--; render(); } };
+  next.onclick = () => { S.page++; render(); };
+}
+
+function wireTable() {
+  // 表格区被标签/收藏视图替换后需要重新绑定
+  bindPager();
+  $('rows').addEventListener('click', (e) => {
+    const op = e.target.closest('[data-op]');
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const path = row.dataset.path;
+    if (op) {
+      const action = op.dataset.op;
+      if (action === 'open') send({ cmd: 'open', path });
+      else if (action === 'reveal') send({ cmd: 'reveal', path });
+      else send({ cmd: 'strip', path });
+      return;
+    }
+    S.current = S.files.find((f) => f.path === path) || null;
+    send({ cmd: 'select', path });
+    render();
+  });
+
+  $('checkAll').onchange = (e) => {
+    const list = visibleFiles().slice((S.page - 1) * S.size, S.page * S.size);
+    list.forEach((f) => e.target.checked ? S.multi.add(f.path) : S.multi.delete(f.path));
+    render();
+  };
+
+  document.querySelectorAll('.th.sortable').forEach((th) => {
+    th.onclick = () => {
+      const key = th.dataset.sort;
+      S.sort = { key, dir: S.sort.key === key ? -S.sort.dir : 1 };
+      render();
+    };
+  });
+}

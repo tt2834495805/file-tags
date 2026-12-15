@@ -12,9 +12,11 @@ mod everything;
 mod explorer;
 mod glass;
 mod media;
+mod shellwatch;
 mod single;
 mod store;
 mod tagcore;
+mod tagops;
 mod tray;
 mod video;
 
@@ -22,7 +24,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -69,12 +71,12 @@ enum UserEvent {
     Exit,
 }
 
-struct AppState {
-    store: store::Store,
-    es: Option<PathBuf>,
-    es_ready: bool,
-    watching: bool,
-    port: u16,
+pub(crate) struct AppState {
+    pub(crate) store: store::Store,
+    pub(crate) es: Option<PathBuf>,
+    pub(crate) es_ready: bool,
+    pub(crate) watching: bool,
+    pub(crate) port: u16,
 }
 
 impl AppState {
@@ -144,7 +146,12 @@ fn main() {
     // 单实例：资源管理器右键多开时就只留一个进程，其余把已有窗口叫到前面后立刻退出。
     // 放在所有初始化之前，重复启动才可能是毫秒级。
     if single::already_running() {
-        let ok = single::activate_existing();
+        // 资源管理器右键"打开方式"会把文件路径放在 argv[1]，转给已有实例
+        let arg = std::env::args()
+            .skip(1)
+            .find(|a| !a.starts_with("--"))
+            .filter(|a| Path::new(a).is_file());
+        let ok = single::activate_existing(arg.as_deref());
         boot_mark(&format!("single-instance exit activated={ok}"));
         return;
     }
@@ -591,7 +598,7 @@ fn main() {
 
 /* ----------------------------- 与前端通信 ----------------------------- */
 
-fn emit(proxy: &EventLoopProxy<UserEvent>, value: Value) {
+pub(crate) fn emit(proxy: &EventLoopProxy<UserEvent>, value: Value) {
     let js = format!(
         "window.__ft_receive({});",
         serde_json::to_string(&value).unwrap_or_else(|_| "null".into())
@@ -618,11 +625,15 @@ fn settings_json(st: &store::Store) -> Value {
     })
 }
 
-fn history_json(st: &store::Store) -> Value {
+pub(crate) fn history_json(st: &store::Store) -> Value {
     let list: Vec<Value> = st
         .top_tags("*", 500)
         .into_iter()
-        .map(|(tag, n)| json!([tag, n]))
+        // 第三个元素是拼音首字母：前端打字时用它命中「sb → 社保」
+        .map(|(tag, n)| {
+            let py = tagcore::initials(&tag);
+            json!([tag, n, py])
+        })
         .collect();
     json!(list)
 }
@@ -697,7 +708,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if paths.is_empty() || tags.is_empty() {
                 return;
             }
-            apply_tags(paths, tags, true, state, proxy);
+            tagops::apply_tags(paths, tags, true, state, proxy);
         }
 
         "del_tag" => {
@@ -706,7 +717,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if path.is_empty() || tag.is_empty() {
                 return;
             }
-            apply_tags(vec![path], vec![tag], false, state, proxy);
+            tagops::apply_tags(vec![path], vec![tag], false, state, proxy);
         }
 
         "strip" => {
@@ -720,7 +731,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 toast(proxy, "这个文件没有标签", "info");
                 return;
             }
-            apply_tags(vec![path], tags, false, state, proxy);
+            tagops::apply_tags(vec![path], tags, false, state, proxy);
         }
 
         "rename" => {
@@ -729,7 +740,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if path.is_empty() || name.is_empty() {
                 return;
             }
-            match rename_with_retry(&path, &name) {
+            match tagops::rename_with_retry(&path, &name) {
                 Ok(new_path) => emit(
                     proxy,
                     json!({
@@ -930,7 +941,7 @@ fn str_list(v: &Value, key: &str) -> Vec<String> {
 
 /* ----------------------------- 文件相关 ----------------------------- */
 
-fn file_name_of(path: &str) -> String {
+pub(crate) fn file_name_of(path: &str) -> String {
     tagcore::file_name(path)
 }
 
@@ -1137,7 +1148,7 @@ fn thumb_video(path: String, proxy: EventLoopProxy<UserEvent>) {
     });
 }
 
-fn file_json(path: &str) -> Value {
+pub(crate) fn file_json(path: &str) -> Value {
     if path.is_empty() || !Path::new(path).exists() {
         return Value::Null;
     }
@@ -1209,102 +1220,9 @@ fn quick_item(path: &str) -> Value {
     })
 }
 
-fn apply_tags(
-    paths: Vec<String>,
-    tags: Vec<String>,
-    add: bool,
-    state: &Arc<Mutex<AppState>>,
-    proxy: &EventLoopProxy<UserEvent>,
-) {
-    let on_head = state
-        .lock()
-        .map(|s| s.store.tag_on_head)
-        .unwrap_or(true);
 
-    let mut changes: Vec<Value> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-
-    for path in &paths {
-        let name = file_name_of(path);
-        let new_name = if add {
-            tagcore::add_tags(&name, &tags, on_head)
-        } else {
-            tagcore::del_tags(&name, &tags, on_head)
-        };
-        if new_name == name {
-            changes.push(json!([path, path]));
-            continue;
-        }
-        match rename_with_retry(path, &new_name) {
-            Ok(new_path) => changes.push(json!([path, new_path])),
-            Err(e) => errors.push(e),
-        }
-    }
-
-    let history;
-    let current;
-    if let Ok(mut st) = state.lock() {
-        if add {
-            st.store.bump(&tags);
-        }
-        let _ = st.store.save();
-        history = history_json(&st.store);
-        current = changes
-            .last()
-            .and_then(|c| c.get(1))
-            .and_then(|x| x.as_str())
-            .map(file_json)
-            .unwrap_or(Value::Null);
-    } else {
-        history = json!([]);
-        current = Value::Null;
-    }
-
-    let text = if errors.is_empty() {
-        format!("已更新 {} 个文件", changes.len())
-    } else {
-        format!("{} 个失败：{}", errors.len(), errors[0])
-    };
-    emit(
-        proxy,
-        json!({
-            "type": "tagged",
-            "changes": changes,
-            "history": history,
-            "file": current,
-            "text": text,
-            "level": if errors.is_empty() { "ok" } else { "error" },
-        }),
-    );
-}
-
-fn rename_with_retry(from: &str, new_name: &str) -> Result<String, String> {
-    let mut last = String::from("重命名失败");
-    for _ in 0..3 {
-        match try_rename(from, new_name) {
-            Ok(p) => return Ok(p),
-            Err(e) => {
-                last = e;
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-    Err(last)
-}
-
-fn try_rename(from: &str, new_name: &str) -> Result<String, String> {
-    let src = Path::new(from);
-    let dir = src.parent().ok_or_else(|| "路径无效".to_string())?;
-    let target = dir.join(new_name);
-    if target.as_path() == src {
-        return Ok(from.to_string());
-    }
-    if target.exists() {
-        return Err(format!("同名文件已存在：{}", new_name));
-    }
-    fs::rename(src, &target).map_err(|e| format!("重命名失败：{e}"))?;
-    Ok(target.to_string_lossy().to_string())
-}
+/// 每次搜索递增；旧搜索的回调发现代号变了就自行停车，避免把旧结果灌到新列表里。
+static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn do_search(
     q: String,
@@ -1314,6 +1232,7 @@ fn do_search(
     state: Arc<Mutex<AppState>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
+    let gen = SEARCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let es = state.lock().ok().and_then(|s| s.es.clone());
         let es = match es {
@@ -1340,16 +1259,33 @@ fn do_search(
             } else {
                 Some(scope.trim().to_string())
             },
-            limit: 4000,
+            // 上限只是兜底，避免极端查询把内存吃光；分批发，用户不用等满
+            limit: 20000,
         };
-        match everything::search(&es, &opts) {
-            Ok(paths) => {
-                let items: Vec<Value> = paths.iter().map(|p| quick_item(p)).collect();
-                emit(
-                    &proxy,
-                    json!({"type": "search", "items": items, "total": items.len()}),
-                );
+
+        let mut first = true;
+        let res = everything::search_stream(&es, &opts, 20000, |batch| {
+            // 已经有更新的搜索了：别再把旧结果推下去
+            if SEARCH_GEN.load(Ordering::SeqCst) != gen {
+                return false;
             }
+            let items: Vec<Value> = batch.iter().map(|p| quick_item(p)).collect();
+            emit(
+                &proxy,
+                json!({"type": "search_chunk", "first": first, "items": items}),
+            );
+            first = false;
+            true
+        });
+
+        if SEARCH_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        match res {
+            Ok(n) => emit(
+                &proxy,
+                json!({"type": "search_done", "total": n, "truncated": n >= 20000}),
+            ),
             Err(e) => emit(
                 &proxy,
                 json!({"type": "search", "items": [], "total": 0, "error": e}),
@@ -1372,6 +1308,11 @@ fn shell_open(path: &str) {
 /* ----------------------------- 后台任务 ----------------------------- */
 
 fn spawn_watcher(state: Arc<Mutex<AppState>>, proxy: EventLoopProxy<UserEvent>) {
+    // 选中项变化走事件：资源管理器里点一下，这边立刻被叫醒；
+    // 事件不来时还有 2s 兜底，保证不会一直不刷新。
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    shellwatch::start(tx);
+
     std::thread::spawn(move || {
         explorer::init_com();
         let mut last_ex: String = String::new();
@@ -1382,7 +1323,10 @@ fn spawn_watcher(state: Arc<Mutex<AppState>>, proxy: EventLoopProxy<UserEvent>) 
         let mut last_apath: String = String::new();
 
         loop {
-            std::thread::sleep(Duration::from_millis(500));
+            // 有事件就马上醒来，没有就等满兜底间隔
+            let _ = rx.recv_timeout(Duration::from_millis(2000));
+            // 把排队的事件 token 一次性抽干，避免连击时反复探测
+            while rx.try_recv().is_ok() {}
             let watching = state.lock().map(|s| s.watching).unwrap_or(false);
             if !watching {
                 last_ex.clear();

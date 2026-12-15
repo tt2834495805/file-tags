@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: build & test (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: 构建
+        run: cargo build --release --locked
+
+      - name: 单元测试
+        run: cargo test --release --locked
+
+  lint:
+    name: fmt & clippy（仅提示，不阻断）
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: 缓存 cargo
+        uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: |
+          rustup component add rustfmt
+          cargo fmt --all -- --check
+      - name: clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --release --all-targets -- -W clippy::all

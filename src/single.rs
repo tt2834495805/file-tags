@@ -11,9 +11,13 @@ use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM,
 };
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, PostMessageW, RegisterWindowMessageW,
+    EnumWindows, GetClassNameW, PostMessageW, RegisterWindowMessageW, SendMessageW, WM_COPYDATA,
 };
+
+/// WM_COPYDATA 里用来区分来源的魔数：'FTAG'
+const FTAG_MAGIC: usize = 0x4654_4147;
 
 /// 互斥量句柄必须活到进程结束，否则坑会被释放。
 static mut MUTEX: Option<HANDLE> = None;
@@ -38,7 +42,8 @@ pub fn already_running() -> bool {
 }
 
 /// 找到已有实例的托盘窗口，发消息让它把主窗口亮出来。
-pub fn activate_existing() -> bool {
+/// `path` 是这次启动带的文件（资源管理器右键"打开方式"会给），有就一并转过去。
+pub fn activate_existing(path: Option<&str>) -> bool {
     unsafe {
         let mut target: isize = 0;
         let _ = EnumWindows(
@@ -48,14 +53,38 @@ pub fn activate_existing() -> bool {
         if target == 0 {
             return false;
         }
+        let hwnd = HWND(target as *mut c_void);
+        let mut ok = false;
+        if let Some(p) = path {
+            ok = forward_path(hwnd, p);
+        }
         let msg = activate_msg();
-        PostMessageW(
-            Some(HWND(target as *mut c_void)),
-            msg,
-            WPARAM(0),
-            LPARAM(0),
+        let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
+        ok || true
+    }
+}
+
+/// 用 WM_COPYDATA 把路径塞给已有实例（跨进程只能靠这个，别用全局变量）
+pub fn forward_path(hwnd: HWND, path: &str) -> bool {
+    unsafe {
+        let mut wide: Vec<u16> = path.encode_utf16().collect();
+        let bytes = std::slice::from_raw_parts(
+            wide.as_mut_ptr() as *const u8,
+            wide.len() * std::mem::size_of::<u16>(),
+        );
+        let cds = COPYDATASTRUCT {
+            dwData: FTAG_MAGIC,
+            cbData: bytes.len() as u32,
+            lpData: bytes.as_ptr() as *mut c_void,
+        };
+        SendMessageW(
+            hwnd,
+            WM_COPYDATA,
+            Some(WPARAM(0)),
+            Some(LPARAM(&cds as *const COPYDATASTRUCT as isize)),
         )
-        .is_ok()
+        .0
+            != 0
     }
 }
 

@@ -164,12 +164,38 @@ pub fn head_letter(tag: &str) -> String {
     }
 }
 
+/// 标签的拼音首字母串，用于输入 `sh` 命中「社保」这类缩写检索。
+/// 汉字取拼音首字母，ASCII 字母数字原样小写保留（`2026` → `2026`）。
+pub fn initials(tag: &str) -> String {
+    use pinyin::ToPinyin;
+    let mut out = String::new();
+    for c in tag.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if let Some(p) = c.to_pinyin() {
+            if let Some(f) = p.plain().chars().next() {
+                out.push(f.to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn tags(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn initials_of_cjk() {
+        assert_eq!(initials("社保"), "sb");
+        assert_eq!(initials("设计稿"), "sjg");
+        assert_eq!(initials("2026"), "2026");
+        assert_eq!(initials("PDF 文档"), "pdfwd");
+        assert_eq!(initials(""), "");
     }
 
     #[test]

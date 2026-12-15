@@ -1,0 +1,230 @@
+/* ---------------- 与 Rust 通信 ---------------- */
+let originalListMarkup = '';
+
+/* 流式搜索时每来一批都重绘会抖，合并到下一帧、最多 ~120ms 一次 */
+let searchPaint = 0;
+function scheduleSearchRender() {
+  if (searchPaint) return;
+  searchPaint = setTimeout(() => {
+    searchPaint = 0;
+    if (S.view === 'files') render();
+  }, 120);
+}
+
+window.__ft_receive = function (raw) {
+  let msg;
+  try { msg = typeof raw === 'string' ? JSON.parse(raw) : raw; }
+  catch (e) { return; }
+  switch (msg.type) {
+    case 'state': applyState(msg); break;
+    case 'search':
+      if (S.view === 'files' && !document.querySelector('.list-card .tbody')) rebuildViewsIfNeeded();
+      S.files = msg.items || [];
+      if (msg.error) toast(msg.error, 'error');
+      S.page = 1;
+      S.multi.clear();
+      S.searching = false;
+      render();
+      break;
+    /* 流式结果：第一批到就把旧列表清掉，后面几批往里追加 */
+    case 'search_chunk':
+      if (S.view === 'files' && !document.querySelector('.list-card .tbody')) rebuildViewsIfNeeded();
+      if (msg.first) {
+        S.files = [];
+        S.page = 1;
+        S.multi.clear();
+        S.searching = true;
+      }
+      if (msg.items && msg.items.length) {
+        // 不用展开运算符：几万条时会爆栈，concat 走的是内部批量拷贝
+        S.files = S.files.concat(msg.items);
+        scheduleSearchRender();
+      }
+      break;
+    case 'search_done':
+      S.searching = false;
+      S.truncated = !!msg.truncated;
+      scheduleSearchRender();
+      break;
+    case 'file':
+      S.current = msg.file || null;
+      render();
+      break;
+    case 'tagged':
+    case 'renamed':
+      if (msg.changes) {
+        msg.changes.forEach(([oldP, newP]) => {
+          const f = S.files.find((x) => x.path === oldP);
+          if (f) {
+            f.path = newP;
+            f.name = baseName(newP);
+            f.tags = taglistOf(newP);
+            if (S.current && S.current.path === oldP) S.current.path = newP;
+            if (S.current && S.current.path === newP) S.current.name = f.name;
+          }
+          if (S.multi.has(oldP)) { S.multi.delete(oldP); S.multi.add(newP); }
+        });
+      }
+      if (msg.history) S.tags = msg.history;
+      if (msg.file) S.current = msg.file;
+      render();
+      if (msg.text) toast(msg.text, msg.level || 'ok');
+      break;
+    case 'tags': S.tags = msg.items || []; S.head = msg.head || S.head; render(); break;
+    case 'archive': S.archivePaths = msg.paths || []; render(); break;
+    case 'settings': {
+        const before = { oneLayer: !!S.settings.oneLayer, withPath: !!S.settings.withPath };
+        S.settings = Object.assign(S.settings, msg.settings || {});
+        render();
+        // 搜索相关的开关切换后立刻重搜，免得用户以为开关没反应
+        const changed = before.oneLayer !== !!S.settings.oneLayer || before.withPath !== !!S.settings.withPath;
+        if (changed && S.query && S.view === 'files') { setTimeout(doSearch, 30); }
+        break;
+      }
+    case 'detected':
+      if (msg.path) {
+        S.source = msg.source || '';
+        S.current = S.files.find((f) => f.path === msg.path) || { path: msg.path, name: baseName(msg.path), tags: [], size: 0, modified: 0 };
+        send({ cmd: 'select', path: msg.path });
+        render();
+      }
+      break;
+    case 'status': S.esReady = !!msg.esReady; S.watching = !!msg.watching; S.port = msg.port || S.port;
+      if (msg.esInstance) $('instText').textContent = msg.esInstance;
+      render(); break;
+    case 'simple': setSimple(!!msg.on); break;
+    case 'simpleMini': applyMini(!!msg.on); break;
+    case 'toast': toast(msg.text, msg.level || 'info'); break;
+
+    // 视频兜底：准备进度 / 就绪 / 失败
+    case 'videoState': {
+      const c = V(msg.path);
+      c.state = msg.state;
+      c.pct = msg.pct || 0;
+      c.text = msg.text || '';
+      const box = $('preview');
+      const cur = S.current && S.current.path === msg.path;
+      const live = cur && box.dataset.mode === 'playing';
+      if (msg.dur && PL && cur) PL.dur = msg.dur;
+
+      // 边转边播：流地址一到就换上去播，转码在后台继续
+      if (msg.state === 'live') {
+        c.live = msg.url;
+        c.liveBase = msg.seek || 0;
+        c.asked = true;
+        if (c.wd) { clearTimeout(c.wd); c.wd = null; }
+        if (live) {
+          const v = box.querySelector('video');
+          if (v && PL) {
+            PL.base = msg.seek || 0;
+            if (msg.dur) PL.dur = msg.dur;
+            enterLive(box);
+            v.src = msg.url + '&v=' + Date.now();
+            try { v.load(); } catch (e) {}
+            v.play().catch(() => {});
+            if (PL.paint) PL.paint();
+          }
+          showLive(box, '转码中', 0);
+        }
+        break;
+      }
+
+      if (msg.state === 'ready') {
+        c.ready = msg.url;
+        c.asked = false;
+        if (c.wd) { clearTimeout(c.wd); c.wd = null; }
+        if (live) {
+          const v = box.querySelector('video');
+          if (v && v.getAttribute('src') !== msg.url) {
+            hidePrep();
+            if (PL) PL.live = false;
+            v.controls = true;
+            const ctl = box.querySelector('.pv-ctl');
+            if (ctl) ctl.hidden = true;
+            v.src = msg.url;
+            try { v.load(); } catch (e) {}
+            v.play().catch(() => {});
+          } else {
+            hidePrep();
+          }
+        }
+      } else if (msg.state === 'done') {
+        // 整片转完了：正在播的那条流不打断，只记下来给下次秒开
+        c.ready = msg.url;
+        c.asked = false;
+        hidePrep();
+      } else if (msg.state === 'working') {
+        if (live) {
+          if (c.live) showLive(box, '转码中', msg.pct || 0);
+          else showPrep(box, msg.text || '准备中', msg.pct || 0);
+        }
+      } else {
+        if (cur && box.dataset.mode === 'playing') showPrepErr(msg.text || '这个格式处理不了');
+        else toast(msg.text || '视频准备失败', 'error');
+      }
+      break;
+    }
+
+    // ffmpeg 抽的封面到了：把黑着的 <video> 换成静帧
+    case 'videoThumb': {
+      const c = V(msg.path);
+      c.thumb = msg.url;
+      const box = $('preview');
+      if (S.current && S.current.path === msg.path && box.dataset.mode !== 'playing'
+        && S.current.preview && S.current.preview.kind === 'video') {
+        renderPreview(S.current.preview);
+      }
+      break;
+    }
+  }
+};
+
+function taglistOf(path) {
+  const name = baseName(path);
+  const m = name.match(/^(?:\[[^\]]*\]\s*)+/) || name.match(/(?:\s*\[[^\]]*\])+$/);
+  if (!m) return [];
+  const out = [];
+  (m[0].match(/\[([^\]]*)\]/g) || []).forEach((g) => {
+    g.replace(/^\[|\]$/g, '').split(/\s+/).forEach((w) => {
+      if (w && !out.includes(w)) out.push(w);
+    });
+  });
+  return out;
+}
+
+function applyState(msg) {
+  S.settings = msg.settings || {};
+  S.fixedTags = msg.fixedTags || [];
+  S.archivePaths = msg.archivePaths || [];
+  S.esReady = !!msg.esReady;
+  S.port = msg.port || 0;
+  S.watching = !!msg.watching;
+  S.tags = msg.history || [];
+  S.size = msg.pageSize || 100;
+  $('esPathText').textContent = msg.esPath || '未找到 es.exe';
+  if (msg.esInstance) $('instText').textContent = msg.esInstance;
+  const arg = (msg.argv && msg.argv.length > 1) ? msg.argv[1] : '';
+  if (arg && !/^-{1,2}/.test(arg)) {
+    $('searchInput').value = arg;
+    S.query = arg;
+    doSearch();
+  } else {
+    render();
+  }
+  if (msg.settings && msg.settings.simpleMode) setSimple(true);
+}
+
+function setSimple(on) {
+  document.body.classList.toggle('simple-on', on);
+  if (on) {
+    S.settings.simpleMode = true;
+    renderSimple();
+    // 上次在简洁模式里是 mini，就直接回到 mini
+    applyMini(!!S.settings.simpleMini);
+  } else {
+    S.settings.simpleMode = false;
+    // 退出简洁模式高度由后端按进入前几何还原，这里不要抢着发高度
+    applyMini(false, false);
+    render();
+  }
+}
