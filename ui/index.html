@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>FileTags</title>
+<style>/*{{CSS}}*/</style>
+</head>
+<body>
+<div class="app">
+  <!-- mini 形态的毛玻璃底板：由 Rust 采样窗口背后的画面填进来，模糊在 CSS 里做 -->
+  <div id="frost" aria-hidden="true"></div>
+  <!-- 自定义标题栏 -->
+  <header class="titlebar" id="titlebar">
+    <div class="tb-brand">
+      <span class="tb-logo"><svg class="ico-tag" viewBox="0 0 134 134" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M0 28 Q0 0 28 0 H72 L134 62 V106 Q134 134 106 134 H28 Q0 134 0 106 Z M29 19 a10.5 10.5 0 1 0 0.01 0 Z"/></svg></span>
+      <span class="tb-name">FileTags</span>
+      <span class="tb-tag">标签管理器</span>
+    </div>
+    <div class="tb-actions">
+      <button class="winbtn" data-win="min" title="最小化">
+        <svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg>
+      </button>
+      <button class="winbtn" data-win="max" title="最大化">
+        <svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1.2" /></svg>
+      </button>
+      <button class="winbtn close" data-win="close" title="关闭">
+        <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo"><svg class="ico-tag" viewBox="0 0 134 134" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M0 28 Q0 0 28 0 H72 L134 62 V106 Q134 134 106 134 H28 Q0 134 0 106 Z M29 19 a10.5 10.5 0 1 0 0.01 0 Z"/></svg></div>
+        <div class="brand-text">
+          <div class="brand-name">FileTags</div>
+          <div class="brand-sub">Rust · 本地标签库</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <div class="group-title">文件</div>
+        <button class="nav-item active" data-view="files" data-filter="all">
+          <span class="ni-ico" data-ico="layers"></span>
+          <span class="ni-text">全部文件</span>
+          <span class="count" id="cntAll">0</span>
+        </button>
+        <button class="nav-item" data-view="files" data-filter="tagged">
+          <span class="ni-ico" data-ico="tag"></span>
+          <span class="ni-text">已标记</span>
+          <span class="count" id="cntTagged">0</span>
+        </button>
+        <button class="nav-item" data-view="files" data-filter="untagged">
+          <span class="ni-ico" data-ico="stack"></span>
+          <span class="ni-text">未标记</span>
+          <span class="count" id="cntUntagged">0</span>
+        </button>
+
+        <div class="group-title">标签</div>
+        <button class="nav-item" data-view="tags">
+          <span class="ni-ico" data-ico="hash"></span>
+          <span class="ni-text">历史标签</span>
+          <span class="count" id="cntTags">0</span>
+        </button>
+
+        <div class="group-title">工具</div>
+        <button class="nav-item" id="btnWatch">
+          <span class="ni-ico" data-ico="monitor"></span>
+          <span class="ni-text">监听文件管理器</span>
+          <span class="dot" id="watchDot"></span>
+        </button>
+        <button class="nav-item" id="btnSimple">
+          <span class="ni-ico" data-ico="panel"></span>
+          <span class="ni-text">简洁模式</span>
+        </button>
+        <button class="nav-item" id="btnWithPath">
+          <span class="ni-ico" data-ico="folder-open"></span>
+          <span class="ni-text">路径下搜索</span>
+          <span class="dot" id="withPathDot"></span>
+        </button>
+        <button class="nav-item" id="btnOneLayer">
+          <span class="ni-ico" data-ico="layers"></span>
+          <span class="ni-text">只搜一层</span>
+          <span class="ni-hint" id="oneLayerHint"></span>
+          <span class="dot" id="oneLayerDot"></span>
+        </button>
+      </nav>
+
+      <div class="side-card">
+        <div class="sc-head">
+          <span class="pulse" id="esPulse"></span>
+          <span>Everything</span>
+          <span class="sc-state" id="esStatus">检测中</span>
+        </div>
+        <div class="kv"><span>预览端口</span><b id="portText">-</b></div>
+        <div class="kv"><span>索引实例</span><b id="instText">默认</b></div>
+        <div class="bar"><i id="barFill"></i></div>
+        <div class="sc-path" id="esPathText">-</div>
+        <button class="btn ghost block" id="btnRescan">重新搜索</button>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main class="main">
+      <div class="page-head">
+        <div class="ph-left">
+          <h1 id="pageTitle">文件</h1>
+          <span class="sub" id="pageSub">0 项</span>
+        </div>
+        <div class="ph-right">
+          <div class="seg" id="segFilter">
+            <button class="seg-item active" data-filter="all">全部 <b id="segAll">0</b></button>
+            <button class="seg-item" data-filter="tagged"><i class="dot green"></i>已标记 <b id="segTagged">0</b></button>
+            <button class="seg-item" data-filter="untagged"><i class="dot gray"></i>未标记 <b id="segUntagged">0</b></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 搜索栏：放在文件列表正上方 -->
+      <div class="toolbar" id="toolbar">
+        <div class="searchbox" id="searchBox">
+          <span class="sb-ico" data-ico="search"></span>
+          <input id="searchInput" placeholder="搜索文件，Everything 语法，如 *.mp4 或 报告" />
+          <button class="sb-clear" id="btnClear" title="清空">×</button>
+        </div>
+        <button class="btn primary" id="btnSearch">
+          <span data-ico="search"></span>搜索
+        </button>
+        <button class="btn ghost" id="btnArchive" title="收藏路径">
+          <span data-ico="folder"></span><span id="archiveLbl">收藏路径</span><b class="count" id="cntArchive">0</b>
+        </button>
+        <div class="pop" id="archivePop" hidden></div>
+      </div>
+
+      <div class="content">
+        <section class="card list-card">
+          <div class="thead" id="tableHead">
+            <div class="th check"><input type="checkbox" id="checkAll" /></div>
+            <div class="th name sortable" data-sort="name">文件名 <span class="sort-ico"></span></div>
+            <div class="th tags">标签</div>
+            <div class="th size sortable" data-sort="size">大小 <span class="sort-ico"></span></div>
+            <div class="th time sortable" data-sort="modified">修改时间 <span class="sort-ico"></span></div>
+            <div class="th ops">操作</div>
+          </div>
+          <div class="tbody" id="rows"><div class="empty">输入关键词后按搜索，或按右方向键浏览上一条搜索结果</div></div>
+          <div class="pager">
+            <span class="pg-info" id="pgInfo">共 0 项</span>
+            <div class="pg-btns">
+              <button class="btn ghost sm" id="pgPrev">上一页</button>
+              <span class="pg-cur" id="pgCur">1 / 1</span>
+              <button class="btn ghost sm" id="pgNext">下一页</button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="card detail-card" id="detailCard">
+          <div class="detail-head">
+            <h2 id="detailTitle">文件详情</h2>
+            <div class="dh-actions">
+              <button class="icon-btn" id="btnReveal" title="在资源管理器中显示"><span data-ico="folder-open"></span></button>
+              <button class="icon-btn" id="btnOpen" title="打开文件"><span data-ico="external"></span></button>
+            </div>
+          </div>
+
+          <div class="opts-block">
+            <div class="switches">
+              <label class="switch"><input type="checkbox" id="swHead" /><i></i><span>标签前置</span></label>
+              <label class="switch"><input type="checkbox" id="swCache" /><i></i><span>暂存标签</span></label>
+              <label class="switch"><input type="checkbox" id="swPreview" /><i></i><span>自动预览</span></label>
+            </div>
+          </div>
+
+          <div class="preview-wrap">
+            <div class="preview" id="preview" title="点击放大查看"></div>
+          </div>
+
+          <div class="detail-body" id="detailBody">
+            <div class="empty" id="detailEmpty">
+              选择左侧任意文件<br /><span>选中后可在上方直接输入标签</span>
+            </div>
+
+            <div id="detailMain" hidden>
+              <div class="file-row">
+                <label class="field">
+                  <input id="nameInput" spellcheck="false" />
+                </label>
+              </div>
+
+              <div class="tag-editor">
+
+                <div class="tagline">
+                  <input id="tagInput" placeholder="打标签：空格或逗号分隔，回车添加" spellcheck="false" autocomplete="off" />
+                  <button class="btn primary sm" id="btnAddTag">添加</button>
+                </div>
+              </div>
+
+              <div class="sec-title">
+                <span id="fileTagsTitle">文件标签</span>
+                <em id="batchHint" hidden></em>
+              </div>
+              <div class="chips" id="fileTags"></div>
+
+              <div class="sec-title">固定标签</div>
+              <div class="chips" id="fixedTags"></div>
+            </div>
+          </div>
+
+          <div class="hist-block" id="histBlock">
+            <div class="sec-title">
+              历史标签
+              <a class="link" id="swapHistory">切换</a>
+            </div>
+            <div class="letters" id="letters"></div>
+            <div class="chips scroll" id="historyTags"></div>
+          </div>
+
+          <div class="view-layer" id="viewLayer" hidden>
+            <div class="view-head">
+              <span id="viewName">预览</span>
+              <div class="ph-actions">
+                <button class="btn sm" id="viewSys">系统程序</button>
+                <button class="btn sm" id="viewClose">关闭</button>
+              </div>
+            </div>
+            <div class="view-stage">
+              <img id="viewImg" alt="" hidden />
+              <video id="viewVideo" controls playsinline preload="metadata" hidden></video>
+            </div>
+            <div class="view-tip" id="viewTip"></div>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="statusbar">
+        <div class="sb-left">
+          <span class="sb-item"><i class="dot green" id="sbEsDot"></i><span id="sbEs">Everything 已连接</span></span>
+          <span class="sb-item"><i class="dot" id="sbWatchDot"></i><span id="sbWatch">未监听</span></span>
+          <span class="sb-item" id="sbSelected">未选中文件</span>
+        </div>
+        <div class="sb-right">
+          <span class="sb-item" id="sbPort">预览服务 :0</span>
+          <span class="sb-item">Rust · wry</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 简洁模式（贴桌面小窗） -->
+  <div class="simple" id="simple" hidden>
+    <div class="sm-head">
+      <div class="sm-title">当前选中 <span class="sm-src" id="smSrc"></span></div>
+      <div class="sm-acts">
+        <button class="icon-btn" id="smMini" title="mini 模式：只留文件名、输入框和标签，窗口贴内容、整体半透明"><span data-ico="shrink"></span></button>
+        <button class="icon-btn" id="smExit" title="退出简洁模式"><span data-ico="expand"></span></button>
+      </div>
+    </div>
+    <div class="sm-file" id="smFile">等待资源管理器 / Arke 选中文件…</div>
+    <div class="sm-tags" id="smTags"></div>
+    <div class="tagline">
+      <input id="smInput" placeholder="输入标签，空格分隔" spellcheck="false" />
+      <button class="btn primary sm" id="smAdd">添加</button>
+    </div>
+    <div class="sec-title">固定标签</div>
+    <div class="chips" id="smFixed"></div>
+    <div class="sec-title">常用历史标签</div>
+    <div class="chips scroll tall" id="smHistory"></div>
+  </div>
+
+  <div class="toasts" id="toasts"></div>
+</div>
+<script>/*{{JS}}*/</script>
+</body>
+</html>

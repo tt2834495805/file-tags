@@ -1,0 +1,1464 @@
+//! FileTags · Rust 版主程序
+//!
+//! Electron 版本里由 Node 做的事情（标签重命名、Everything 检索、资源管理器选中
+//! 监测、预览流服务）全部搬到 Rust 侧，前端只做渲染和交互。
+
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+mod arke;
+mod assets;
+mod backdrop;
+mod everything;
+mod explorer;
+mod glass;
+mod media;
+mod single;
+mod store;
+mod tagcore;
+mod tray;
+mod video;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Icon, WindowBuilder};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+};
+use wry::{http::Request, WebViewBuilder};
+
+const FIXED_TAGS: [&str; 4] = ["删除标记", "收藏标记", "1星", "2星"];
+const DEFAULT_WIDTH: f64 = 1240.0;
+const DEFAULT_HEIGHT: f64 = 960.0;
+/// 简洁模式小窗尺寸（贴边打标签用）
+const SIMPLE_WIDTH: f64 = 392.0;
+const SIMPLE_HEIGHT: f64 = 720.0;
+
+enum UserEvent {
+    /// 往页面里执行一段 JS
+    Eval(String),
+    /// 后台采样完成：Some(data URL) 是窗口背后的毛玻璃底图，None 表示采样失败
+    Frost(Option<String>),
+    /// 请求重新采样一次（窗口移动 / 尺寸变化 / 页面刚加载完）
+    FrostRefresh,
+    /// 文件管理器（资源管理器 / Arke）里选中项变了：路径 + 来源
+    Detected(String, String),
+    /// 窗口动作：min / max / close / drag
+    Window_(String),
+    /// 切换简洁模式
+    Simple(bool),
+    /// 简洁模式的 mini 形态：窗口高度贴着内容走
+    SimpleSize(f64),
+    /// mini 形态开关：开启时整窗半透明
+    Mini(bool),
+    /// 从托盘恢复主窗口
+    ShowWindow,
+
+    Exit,
+}
+
+struct AppState {
+    store: store::Store,
+    es: Option<PathBuf>,
+    es_ready: bool,
+    watching: bool,
+    port: u16,
+}
+
+impl AppState {
+    fn new() -> Self {
+        let es = everything::locate();
+        let port = media::start(10010);
+        Self {
+            store: store::Store::load(),
+            es_ready: es.is_some(),
+            es,
+            watching: false,
+            port,
+        }
+    }
+}
+
+/// 应用图标：构建时由 docs\icon.svg 生成（见 docs\make-icon.ps1）
+fn window_icon() -> Option<Icon> {
+    const RGBA: &[u8] = include_bytes!("icon.rgba");
+    Icon::from_rgba(RGBA.to_vec(), 256, 256).ok()
+}
+
+/// 启动分段时间戳：`FT_DEBUG` 打开时打到 stderr，用来判断哪一段拖慢了打开速度。
+static BOOT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn boot_mark(what: &str) {
+    if std::env::var("FT_DEBUG").is_err() {
+        return;
+    }
+    let t0 = BOOT.get_or_init(std::time::Instant::now);
+    let line = format!("boot {what}: {} ms", t0.elapsed().as_millis());
+    // 落文件：GUI 程序没有控制台，stderr 在双击启动时看不到
+    if let Ok(dir) = std::env::var("TEMP") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::path::Path::new(&dir).join("file-tags-boot.log"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// 给窗口类挂一张白色底刷：WebView2 还在初始化时先把白面板画出来。
+fn paint_placeholder(window: &tao::window::Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, InvalidateRect};
+    use windows::Win32::UI::WindowsAndMessaging::{SetClassLongPtrW, GCLP_HBRBACKGROUND};
+    unsafe {
+        let brush = CreateSolidBrush(COLORREF(0x00FF_FFFF));
+        let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
+/// tao 窗口句柄转 windows-rs HWND。
+fn hwnd_of(window: &tao::window::Window) -> HWND {
+    HWND(window.hwnd() as *mut core::ffi::c_void)
+}
+
+fn main() {
+    boot_mark("start");
+
+    // 单实例：资源管理器右键多开时就只留一个进程，其余把已有窗口叫到前面后立刻退出。
+    // 放在所有初始化之前，重复启动才可能是毫秒级。
+    if single::already_running() {
+        let ok = single::activate_existing();
+        boot_mark(&format!("single-instance exit activated={ok}"));
+        return;
+    }
+
+    explorer::init_com();
+    boot_mark("init_com");
+
+    // 上次异常退出可能留下转码碎片，先清一次
+    video::clear();
+    boot_mark("video::clear");
+
+    // 命令行长参数：排障用，把当前选中项打到 stdout 和 %TEMP%\file-tags-selected.txt
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "--get-selected") {
+        let mut lines: Vec<String> = Vec::new();
+        let t0 = std::time::Instant::now();
+        let ex = explorer::selected_path();
+        if std::env::var("FT_DEBUG").is_ok() {
+            eprintln!("explorer::selected_path {} ms", t0.elapsed().as_millis());
+        }
+        if let Some(p) = ex {
+            lines.push(format!("explorer\t{p}"));
+        }
+        if let Some(pick) = arke::pick() {
+            if let Some(p) = pick.paths.first() {
+                lines.push(format!("arke\t{p}"));
+            }
+        }
+        let text = lines.join("\n");
+        if let Ok(dir) = std::env::var("TEMP") {
+            let _ = fs::write(Path::new(&dir).join("file-tags-selected.txt"), &text);
+        }
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        return;
+    }
+
+    // 命令行排障：起一个边转边播的流，打印地址后服务到转完（不出窗口）
+    if let Some(pos) = argv.iter().position(|a| a == "--video-live") {
+        let p = argv.get(pos + 1).cloned().unwrap_or_default();
+        // 可选第三个参数：从第几秒起转
+        let ss = argv
+            .get(pos + 2)
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        media::start(10010);
+        match (video::locate(), video::probe(&video::locate().unwrap_or_default(), &p)) {
+            (Some(ff), Some(info)) => {
+                let out = if ss > 0.05 {
+                    video::view_path(&p, ss)
+                } else {
+                    video::live_path(&p)
+                };
+                println!("out={}", out.display());
+                println!("url={}", media::url_live(&out.to_string_lossy()));
+                let t0 = std::time::Instant::now();
+                match video::spawn_live(&ff, &p, &out, &info, ss) {
+                    Ok(mut child) => {
+                        if let Some(stdout) = child.stdout.take() {
+                            use std::io::BufRead;
+                            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                                if let Some(v) = line.trim().strip_prefix("out_time_ms=") {
+                                    if let Ok(us) = v.trim().parse::<f64>() {
+                                        println!("t={:.2}s", us / 1_000_000.0);
+                                    }
+                                }
+                            }
+                        }
+                        let _ = child.wait();
+                        let _ = std::fs::write(video::done_path(&out), b"1");
+                        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                        println!("transcode_ms={} bytes={size}", t0.elapsed().as_millis());
+                    }
+                    Err(e) => println!("spawn 失败：{e}"),
+                }
+            }
+            _ => println!("ffmpeg 或 probe 失败"),
+        }
+        // 留点时间让 /live 把尾巴发完
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        return;
+    }
+
+    // 命令行排障：跑一遍视频兜底链路（探测 → 换容器/转码 → 抽帧），不出窗口
+    if let Some(pos) = argv.iter().position(|a| a == "--video-prepare") {
+        let p = argv.get(pos + 1).cloned().unwrap_or_default();
+        match video::locate() {
+            None => println!("ffmpeg 未找到"),
+            Some(ff) => {
+                println!("ffmpeg={}", ff.display());
+                println!("cache={}", video::cache_dir().display());
+                if let Some(i) = video::probe(&ff, &p) {
+                    println!(
+                        "v={} a={} dur={:.2} {}x{}",
+                        i.vcodec, i.acodec, i.duration, i.width, i.height
+                    );
+                } else {
+                    println!("probe 失败");
+                }
+                let t0 = std::time::Instant::now();
+                let mut cb = |pct: u8| {
+                    if pct % 20 == 0 {
+                        println!("  pct={pct}");
+                    }
+                };
+                match video::prepare(&ff, &p, &mut cb) {
+                    Ok(out) => println!("out={} ms={}", out.display(), t0.elapsed().as_millis()),
+                    Err(e) => println!("err={e}"),
+                }
+                match video::thumb(&ff, &p, 2.0) {
+                    Some(t) => println!("thumb={} bytes={}", t.display(),
+                        std::fs::metadata(&t).map(|m| m.len()).unwrap_or(0)),
+                    None => println!("thumb=none"),
+                }
+            }
+        }
+        return;
+    }
+
+    // 命令行排障：直接跑一次搜索，把条数和前几条打到 stdout（不出窗口）
+    if let Some(pos) = argv.iter().position(|a| a == "--es-probe") {
+        let q = argv.get(pos + 1).cloned().unwrap_or_default();
+        let one = argv.iter().any(|a| a == "--one-layer");
+        let scope = argv
+            .iter()
+            .position(|a| a == "--scope")
+            .and_then(|p| argv.get(p + 1).cloned())
+            .unwrap_or_default();
+        match everything::locate() {
+            None => println!("es.exe 未找到"),
+            Some(es) => {
+                let opts = everything::SearchOpts {
+                    query: q.clone(),
+                    with_path: true,
+                    one_layer: one,
+                    parent: if scope.is_empty() { None } else { Some(scope) },
+                    limit: 4000,
+                };
+                match everything::search(&es, &opts) {
+                    Ok(list) => {
+                        println!("query={q:?} one_layer={one} got={}", list.len());
+                        for p in list.iter().take(5) {
+                            println!("{p}");
+                        }
+                    }
+                    Err(e) => println!("error: {e}"),
+                }
+            }
+        }
+        return;
+    }
+
+    let state = Arc::new(Mutex::new(AppState::new()));
+    boot_mark("AppState::new");
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    // 托盘常驻：关闭窗口只隐藏，监听不停，点托盘恢复。
+    tray::spawn(proxy.clone());
+
+    let window = WindowBuilder::new()
+        .with_title("FileTags")
+        .with_window_icon(window_icon())
+        .with_inner_size(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT))
+        // 高度下限得让 mini 形态（约 300px）能立起来
+        .with_min_inner_size(LogicalSize::new(300.0, 180.0))
+        .with_decorations(false)
+        // 无边框阴影会给窗口垫一层不透明的 frame，透明就废了；先关掉，建完再打开
+        .with_undecorated_shadow(false)
+        // 透明窗口：mini 模式下靠 CSS 半透明背景透出桌面
+        .with_transparent(true)
+        .build(&event_loop)
+        .expect("无法创建窗口");
+    window.set_undecorated_shadow(true);
+    // WebView2 起来要一秒多；这期间窗口若是透明的，屏幕上什么都没有，看着就像没启动。
+    // 先给窗口类挂一个白底画刷，让白面板在窗口建好（约 0.1-0.2s）就出现。
+    paint_placeholder(&window);
+    boot_mark("window");
+
+    #[cfg(all(windows, debug_assertions))]
+    {
+        eprintln!(
+            "[dbg] hwnd={:?} size={:?}",
+            window.hwnd(),
+            window.inner_size()
+        );
+    }
+
+    let ipc_state = state.clone();
+    let ipc_proxy = proxy.clone();
+    let webview = WebViewBuilder::new()
+        .with_html(assets::html())
+        .with_transparent(true)
+        .with_ipc_handler(move |req: Request<String>| {
+            handle_ipc(req.body(), &ipc_state, &ipc_proxy);
+        })
+        .build(&window)
+        .expect("无法创建 WebView");
+    boot_mark("webview");
+
+    spawn_watcher(state.clone(), proxy.clone());
+    probe_everything(state.clone(), proxy.clone());
+
+    // 启动时的窗口位置/大小：退出简洁模式时如果没记录过「进入前」的几何，就回到这里
+    let boot_pos = window.outer_position().ok();
+    let boot_size = window.inner_size();
+    // 进入简洁模式前的正常模式几何：(x, y, w, h, 是否最大化)
+    let mut normal_geom: Option<(i32, i32, u32, u32, bool)> = None;
+    // 当前是否简洁模式 / mini 形态，决定要不要开整窗半透明
+    let mut simple_active = state
+        .lock()
+        .map(|st| st.store.simple_mode)
+        .unwrap_or(false);
+    let mut mini_active = state
+        .lock()
+        .map(|st| st.store.simple_mini)
+        .unwrap_or(false);
+
+    // 上次退出时停在简洁模式：窗口直接做成小窗，别让界面简洁了窗口还占一屏
+    if state.lock().map(|st| st.store.simple_mode).unwrap_or(false) {
+        window.set_always_on_top(true);
+        window.set_inner_size(LogicalSize::new(SIMPLE_WIDTH, SIMPLE_HEIGHT));
+        // 简洁模式靠监听吃饭，启动即开，省得进来还得手动点一下
+        if let Ok(mut st) = state.lock() {
+            st.watching = true;
+        }
+        normal_geom = Some((
+            boot_pos.map(|p| p.x).unwrap_or(0),
+            boot_pos.map(|p| p.y).unwrap_or(0),
+            boot_size.width,
+            boot_size.height,
+            false,
+        ));
+    }
+
+    // 启动就停在 mini：先按整窗半透明开，前端就绪后如需毛玻璃会再请求采样。
+    glass::set_mini(hwnd_of(&window), simple_active && mini_active && !backdrop::ENABLED);
+    if simple_active && mini_active && backdrop::ENABLED {
+        backdrop::set_hidden_from_capture(hwnd_of(&window), true);
+    }
+
+    let run_state = state.clone();
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                // 关闭只藏窗口：监听和托盘都留着，真正退出走托盘右键菜单。
+                window.set_visible(false);
+                tray::notify_hidden();
+            }
+
+            Event::UserEvent(UserEvent::Exit) => {
+                tray::shutdown();
+                video::clear();
+                *control_flow = ControlFlow::Exit;
+            }
+
+            Event::UserEvent(UserEvent::ShowWindow) => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+                // 后台进程抢前台常被 Windows 拦住，补一次原生恢复 + 置前。
+                let hwnd = hwnd_of(&window);
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                // 从托盘回来时背后的画面可能早变了，重采一次
+                if simple_active && mini_active && backdrop::ENABLED {
+                    backdrop::refresh(hwnd, proxy.clone());
+                }
+            }
+
+            Event::UserEvent(UserEvent::Eval(js)) => {
+                let _ = webview.evaluate_script(&js);
+            }
+
+            Event::UserEvent(UserEvent::Detected(path, source)) => {
+                let js = format!(
+                    "window.__ft_receive({});",
+                    serde_json::to_string(&json!({"type": "detected", "path": path, "source": source}))
+                        .unwrap_or_else(|_| "null".into())
+                );
+                let _ = webview.evaluate_script(&js);
+            }
+
+            Event::UserEvent(UserEvent::Window_(action)) => match action.as_str() {
+                "min" => window.set_minimized(true),
+                "max" => window.set_maximized(!window.is_maximized()),
+                "close" => {
+                    // 标题栏 X 同样是缩到托盘，不直接退出。
+                    window.set_visible(false);
+                    tray::notify_hidden();
+                }
+                "drag" => {
+                    let _ = window.drag_window();
+                }
+                _ => {}
+            },
+
+            // 退出时把 exe 同级 cache 里的转码产物一起清掉，不留垃圾
+            Event::LoopDestroyed => {
+                video::clear();
+            }
+
+            Event::UserEvent(UserEvent::SimpleSize(h)) => {
+                // 只动高度，宽度固定；高度由前端量内容得到
+                if h.is_finite() && h >= 100.0 {
+                    window.set_inner_size(LogicalSize::new(SIMPLE_WIDTH, h));
+                    // 高度变了窗口矩形也变了，底图得重采
+                    if simple_active && mini_active && backdrop::ENABLED {
+                        backdrop::refresh(hwnd_of(&window), proxy.clone());
+                    }
+                }
+            }
+
+            Event::UserEvent(UserEvent::Mini(on)) => {
+                mini_active = on;
+                let hwnd = hwnd_of(&window);
+                if on && simple_active && backdrop::ENABLED {
+                    // 毛玻璃走「采样背后画面」，控件就能保持实心；采样失败再退回整窗 alpha。
+                    backdrop::set_hidden_from_capture(hwnd, true);
+                    glass::set_mini(hwnd, false);
+                    backdrop::refresh(hwnd, proxy.clone());
+                } else {
+                    backdrop::cancel();
+                    backdrop::set_hidden_from_capture(hwnd, false);
+                    let _ = webview.evaluate_script("window.__ft_frost && window.__ft_frost(null);");
+                    glass::set_mini(hwnd, simple_active && mini_active);
+                }
+            }
+
+            Event::UserEvent(UserEvent::FrostRefresh) => {
+                if simple_active && mini_active && backdrop::ENABLED {
+                    backdrop::refresh(hwnd_of(&window), proxy.clone());
+                }
+            }
+
+            Event::UserEvent(UserEvent::Frost(shot)) => {
+                let hwnd = hwnd_of(&window);
+                match shot {
+                    Some(url) => {
+                        // 有了底图就不再整窗乘透明度了，标签/按钮保持实心
+                        glass::set_mini(hwnd, false);
+                        let js = format!(
+                            "window.__ft_frost && window.__ft_frost({});",
+                            serde_json::to_string(&url).unwrap_or_else(|_| "null".into())
+                        );
+                        let _ = webview.evaluate_script(&js);
+                    }
+                    None => {
+                        // 采样不可用（权限/显卡限制）：退回整窗半透明，聊胜于无
+                        glass::set_mini(hwnd, simple_active && mini_active);
+                    }
+                }
+            }
+
+            // 拖窗/移动后重新采样，底图始终跟着背后的画面走
+            Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => {
+                if simple_active && mini_active && backdrop::ENABLED {
+                    backdrop::refresh(hwnd_of(&window), proxy.clone());
+                }
+            }
+
+
+            Event::UserEvent(UserEvent::Simple(on)) => {
+                simple_active = on;
+                if on {
+                    // 记住进入前的正常模式几何，退出时原样还回去
+                    if normal_geom.is_none() {
+                        let maxed = window.is_maximized();
+                        let pos = window.outer_position().ok();
+                        let size = window.inner_size();
+                        normal_geom = Some((
+                            pos.map(|p| p.x).unwrap_or(0),
+                            pos.map(|p| p.y).unwrap_or(0),
+                            size.width,
+                            size.height,
+                            maxed,
+                        ));
+                    }
+                    if window.is_maximized() {
+                        window.set_maximized(false);
+                    }
+                    window.set_always_on_top(true);
+                    window.set_inner_size(LogicalSize::new(SIMPLE_WIDTH, SIMPLE_HEIGHT));
+                    // 简洁模式就是跟着资源管理器 / Arke 的选中走，进来就直接开监听
+                    let mut turned_on = false;
+                    if let Ok(mut st) = run_state.lock() {
+                        if !st.watching {
+                            st.watching = true;
+                            turned_on = true;
+                        }
+                    }
+                    if turned_on {
+                        emit(&proxy, status_json(&run_state));
+                        toast(&proxy, "已开启监听", "ok");
+                    }
+                } else {
+                    window.set_always_on_top(false);
+                    match normal_geom.take() {
+                        // 进入前是最大化：恢复最大化就行，坐标没意义
+                        Some((_, _, _, _, true)) => window.set_maximized(true),
+                        Some((x, y, w, h, false)) => {
+                            window.set_inner_size(PhysicalSize::new(w, h));
+                            let _ = window.set_outer_position(PhysicalPosition::new(x, y));
+                        }
+                        // 没记录（比如启动就在简洁模式）：回到启动时的位置和大小
+                        None => {
+                            window.set_inner_size(PhysicalSize::new(boot_size.width, boot_size.height));
+                            if let Some(p) = boot_pos {
+                                let _ = window.set_outer_position(p);
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut st) = run_state.lock() {
+                    st.store.simple_mode = on;
+                    let _ = st.store.save();
+                }
+                emit(
+                    &proxy,
+                    json!({"type": "simple", "on": on}),
+                );
+                // 只有简洁模式里的 mini 形态才半透明；普通简洁窗保持不透明。
+                if !on {
+                    backdrop::cancel();
+                    backdrop::set_hidden_from_capture(hwnd_of(&window), false);
+                    let _ = webview.evaluate_script("window.__ft_frost && window.__ft_frost(null);");
+                }
+                glass::set_mini(hwnd_of(&window), simple_active && mini_active);
+
+            }
+            _ => (),
+        }
+    });
+}
+
+/* ----------------------------- 与前端通信 ----------------------------- */
+
+fn emit(proxy: &EventLoopProxy<UserEvent>, value: Value) {
+    let js = format!(
+        "window.__ft_receive({});",
+        serde_json::to_string(&value).unwrap_or_else(|_| "null".into())
+    );
+    let _ = proxy.send_event(UserEvent::Eval(js));
+}
+
+fn toast(proxy: &EventLoopProxy<UserEvent>, text: &str, level: &str) {
+    emit(
+        proxy,
+        json!({"type": "toast", "text": text, "level": level}),
+    );
+}
+
+fn settings_json(st: &store::Store) -> Value {
+    json!({
+        "tagOnHead": st.tag_on_head,
+        "tagCache": st.tag_cache,
+        "openPreview": st.open_preview,
+        "withPath": st.with_path,
+        "oneLayer": st.one_layer,
+        "simpleMode": st.simple_mode,
+        "simpleMini": st.simple_mini,
+    })
+}
+
+fn history_json(st: &store::Store) -> Value {
+    let list: Vec<Value> = st
+        .top_tags("*", 500)
+        .into_iter()
+        .map(|(tag, n)| json!([tag, n]))
+        .collect();
+    json!(list)
+}
+
+fn state_json(state: &Arc<Mutex<AppState>>) -> Value {
+    let st = state.lock().unwrap();
+    json!({
+        "type": "state",
+        "settings": settings_json(&st.store),
+        "fixedTags": FIXED_TAGS,
+        "archivePaths": st.store.archive_paths,
+        "esReady": st.es_ready,
+        "esPath": st.es.as_ref().map(|p| p.display().to_string()),
+        "esInstance": everything::instance_name(),
+        "port": st.port,
+        "watching": st.watching,
+        "history": history_json(&st.store),
+        "pageSize": 100,
+        "argv": std::env::args().collect::<Vec<_>>(),
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn status_json(state: &Arc<Mutex<AppState>>) -> Value {
+    let st = state.lock().unwrap();
+    json!({"type": "status", "esReady": st.es_ready, "watching": st.watching, "port": st.port,
+           "esInstance": everything::instance_name()})
+}
+
+fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<UserEvent>) {
+    let v: Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+    match cmd {
+        "init" => {
+            boot_mark("first init (界面起来了)");
+            emit(proxy, state_json(state))
+        }
+
+        "search" => {
+            let q = v.get("q").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let with_path = v.get("withPath").and_then(|x| x.as_bool()).unwrap_or(true);
+            let one_layer = v.get("oneLayer").and_then(|x| x.as_bool()).unwrap_or(false);
+            let scope = v
+                .get("scope")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if q.is_empty() {
+                emit(proxy, json!({"type": "search", "items": [], "total": 0}));
+                return;
+            }
+            if let Ok(mut st) = state.lock() {
+                st.store.with_path = with_path;
+                st.store.one_layer = one_layer;
+                let _ = st.store.save();
+            }
+            do_search(q, with_path, one_layer, scope, state.clone(), proxy.clone());
+        }
+
+        "select" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            emit(proxy, json!({"type": "file", "file": file_json(path)}));
+        }
+
+        "add_tags" => {
+            let paths = str_list(&v, "paths");
+            let tags = str_list(&v, "tags");
+            if paths.is_empty() || tags.is_empty() {
+                return;
+            }
+            apply_tags(paths, tags, true, state, proxy);
+        }
+
+        "del_tag" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let tag = v.get("tag").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if path.is_empty() || tag.is_empty() {
+                return;
+            }
+            apply_tags(vec![path], vec![tag], false, state, proxy);
+        }
+
+        "strip" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if path.is_empty() {
+                return;
+            }
+            let name = tagcore::file_name(&path);
+            let tags = tagcore::get_tags(&name);
+            if tags.is_empty() {
+                toast(proxy, "这个文件没有标签", "info");
+                return;
+            }
+            apply_tags(vec![path], tags, false, state, proxy);
+        }
+
+        "rename" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            if path.is_empty() || name.is_empty() {
+                return;
+            }
+            match rename_with_retry(&path, &name) {
+                Ok(new_path) => emit(
+                    proxy,
+                    json!({
+                        "type": "renamed",
+                        "changes": [[path, new_path]],
+                        "file": file_json(&new_path),
+                        "text": "已重命名"
+                    }),
+                ),
+                Err(e) => toast(proxy, &e, "error"),
+            }
+        }
+
+        "open" => {
+            if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
+                shell_open(p);
+            }
+        }
+
+        // WebView 播不了（容器或编码不认）时，用 ffmpeg 换容器/转码到 exe 同级 cache
+        "video_prepare" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if path.is_empty() {
+                return;
+            }
+            let seek = v.get("seek").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            prepare_video(path, seek, proxy.clone());
+        }
+
+        // 抽一帧当封面：连首帧都渲染不出来时用
+        "video_thumb" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if path.is_empty() {
+                return;
+            }
+            thumb_video(path, proxy.clone());
+        }
+
+        "reveal" => {
+            if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
+                let _ = std::process::Command::new("explorer")
+                    .arg(format!("/select,\"{}\"", p))
+                    .spawn();
+            }
+        }
+
+        "archive_add" => {
+            let owner = HWND(std::ptr::null_mut());
+            if let Some(dir) = explorer::pick_folder(owner) {
+                if let Ok(mut st) = state.lock() {
+                    if !st.store.archive_paths.iter().any(|p| p.eq_ignore_ascii_case(&dir)) {
+                        st.store.archive_paths.push(dir);
+                        let _ = st.store.save();
+                    }
+                    emit(proxy, json!({"type": "archive", "paths": st.store.archive_paths}));
+                }
+            }
+        }
+
+        "archive_del" => {
+            let dir = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            if let Ok(mut st) = state.lock() {
+                st.store.archive_paths.retain(|p| p != dir);
+                let _ = st.store.save();
+                emit(proxy, json!({"type": "archive", "paths": st.store.archive_paths}));
+            }
+        }
+
+        "set" | "toggle" => {
+            let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("");
+            let mut want_simple: Option<bool> = None;
+            let mut label = String::new();
+            if let Ok(mut st) = state.lock() {
+                let st = &mut *st;
+                match key {
+                    "tagOnHead" => {
+                        st.store.tag_on_head = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.tag_on_head);
+                        label = format!("标签前置：{}", if st.store.tag_on_head { "开" } else { "关" });
+                    }
+                    "tagCache" => {
+                        st.store.tag_cache = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.tag_cache);
+                        label = format!("暂存标签：{}", if st.store.tag_cache { "开" } else { "关" });
+                    }
+                    "openPreview" => {
+                        st.store.open_preview = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.open_preview);
+                        label = format!("自动预览：{}", if st.store.open_preview { "开" } else { "关" });
+                    }
+                    "withPath" => {
+                        st.store.with_path = !st.store.with_path;
+                        label = format!("路径下搜索：{}", if st.store.with_path { "开" } else { "关" });
+                    }
+                    "oneLayer" => {
+                        st.store.one_layer = !st.store.one_layer;
+                        label = format!("只搜一层：{}", if st.store.one_layer { "开" } else { "关" });
+                    }
+                    "simple" => {
+                        want_simple = Some(v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.simple_mode));
+                    }
+                    _ => {}
+                }
+                let _ = st.store.save();
+                emit(proxy, json!({"type": "settings", "settings": settings_json(&st.store)}));
+            }
+            if let Some(on) = want_simple {
+                let _ = proxy.send_event(UserEvent::Simple(on));
+            } else if !label.is_empty() {
+                toast(proxy, &label, "ok");
+            }
+        }
+
+        "simple" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
+            let _ = proxy.send_event(UserEvent::Simple(on));
+        }
+
+        // mini 形态开关：记住状态，下次进简洁模式直接按上次的形态来
+        "simple_mini" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
+            if let Ok(mut st) = state.lock() {
+                st.store.simple_mini = on;
+                let _ = st.store.save();
+            }
+            let _ = proxy.send_event(UserEvent::Mini(on));
+            emit(proxy, json!({"type": "simpleMini", "on": on}));
+        }
+
+        // 页面刚切到 mini：请后台立刻采一张背后画面（页面就绪前发的会漏，这里补一次）
+        "frost" => {
+            let _ = proxy.send_event(UserEvent::FrostRefresh);
+        }
+
+        // 前端量完内容高度报上来，窗口照着贴
+        "simple_height" => {
+            if let Some(h) = v.get("height").and_then(|x| x.as_f64()) {
+                if h.is_finite() && (100.0..=1600.0).contains(&h) {
+                    let _ = proxy.send_event(UserEvent::SimpleSize(h));
+                }
+            }
+        }
+
+        "watch" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(false);
+            if let Ok(mut st) = state.lock() {
+                st.watching = on;
+            }
+            emit(proxy, status_json(state));
+            toast(proxy, if on { "开始监听 资源管理器 / Arke 选中项" } else { "已停止监听" }, "ok");
+        }
+
+        "history" => {
+            let head = v.get("head").and_then(|x| x.as_str()).unwrap_or("*");
+            let st = state.lock().unwrap();
+            let items: Vec<Value> = st
+                .store
+                .top_tags(head, 300)
+                .into_iter()
+                .map(|(t, n)| json!([t, n]))
+                .collect();
+            emit(proxy, json!({"type": "tags", "items": items, "head": head}));
+        }
+
+        "swap_history" => {
+            if let Ok(mut st) = state.lock() {
+                st.store.swap_history();
+                let _ = st.store.save();
+                let items: Vec<Value> = st
+                    .store
+                    .top_tags("*", 300)
+                    .into_iter()
+                    .map(|(t, n)| json!([t, n]))
+                    .collect();
+                emit(proxy, json!({"type": "tags", "items": items, "head": "*"}));
+            }
+            toast(proxy, "已切换历史标签组", "ok");
+        }
+
+        "window" => {
+            let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("");
+            let _ = proxy.send_event(UserEvent::Window_(action.to_string()));
+        }
+
+        _ => {}
+    }
+}
+
+fn str_list(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/* ----------------------------- 文件相关 ----------------------------- */
+
+fn file_name_of(path: &str) -> String {
+    tagcore::file_name(path)
+}
+
+/* ------------------------- 视频：ffmpeg 兜底链路 ------------------------- */
+
+/// 推一条视频状态事件给前端
+fn emit_video(
+    proxy: &EventLoopProxy<UserEvent>,
+    path: &str,
+    state: &str,
+    pct: u8,
+    text: &str,
+    url: Option<String>,
+) {
+    emit_video_at(proxy, path, state, pct, text, url, 0.0, 0.0)
+}
+
+/// `dur` 是源片总时长，`seek` 是这一条流的起点秒数（前端据此推算当前播放位置）
+fn emit_video_at(
+    proxy: &EventLoopProxy<UserEvent>,
+    path: &str,
+    state: &str,
+    pct: u8,
+    text: &str,
+    url: Option<String>,
+    dur: f64,
+    seek: f64,
+) {
+    let mut payload = json!({
+        "type": "videoState",
+        "path": path,
+        "state": state,
+        "pct": pct,
+        "text": text,
+        "dur": dur,
+        "seek": seek,
+    });
+    if let Some(u) = url {
+        payload["url"] = json!(u);
+    }
+    let _ = proxy.send_event(UserEvent::Eval(format!(
+        "window.__ft_receive({});",
+        serde_json::to_string(&payload).unwrap_or_else(|_| "null".into())
+    )));
+}
+
+/// 生成可播版本（换容器或转码），全程推 videoState 事件给前端。
+/// `seek` > 0 表示"从这里开始看"：直接以该点起转，几秒内出画面，不等整片转完。
+fn prepare_video(path: String, seek: f64, proxy: EventLoopProxy<UserEvent>) {
+    let seek = if seek.is_finite() && seek > 0.0 { seek } else { 0.0 };
+    std::thread::spawn(move || {
+        let Some(ff) = video::locate() else {
+            emit_video(&proxy, &path, "nofmpeg", 0, "没找到 ffmpeg.exe", None);
+            return;
+        };
+
+        // 完整成品已经在缓存里：直接给地址，前端可以随意 seek
+        if let Some(out) = video::cached(&path) {
+            let url = media::url_for(&out.to_string_lossy());
+            emit_video(&proxy, &path, "ready", 100, "已就绪", Some(url));
+            return;
+        }
+
+        let Some(info) = video::probe(&ff, &path) else {
+            emit_video(&proxy, &path, "fail", 0, "读不出这个文件的视频信息", None);
+            return;
+        };
+        let dur = info.duration;
+
+        match video::plan(&info) {
+            // 只换容器：本身就是秒级，等成品再播更稳（还能直接拖进度条）
+            video::Plan::Remux(_) => {
+                emit_video_at(&proxy, &path, "working", 0, "重新封装", None, dur, 0.0);
+                let _guard = video::lock();
+                let mut last_pct: i32 = -10;
+                let p2 = proxy.clone();
+                let path2 = path.clone();
+                let mut cb = move |pct: u8| {
+                    if (pct as i32) - last_pct >= 3 || pct == 100 {
+                        last_pct = pct as i32;
+                        emit_video_at(&p2, &path2, "working", pct, "重新封装", None, dur, 0.0);
+                    }
+                };
+                match video::prepare(&ff, &path, &mut cb) {
+                    Ok(out) => {
+                        let url = media::url_for(&out.to_string_lossy());
+                        emit_video_at(&proxy, &path, "ready", 100, "已就绪", Some(url), dur, 0.0);
+                    }
+                    Err(e) => emit_video(&proxy, &path, "fail", 0, &e, None),
+                }
+            }
+
+            // 要重编码：边转边播。从 0 起转的那条跑完就是完整成品；
+            // 从中间起转的只是给这次观看用，转完不留成品标记。
+            video::Plan::Transcode => {
+                let full = seek <= 0.05;
+                let out = if full {
+                    video::live_path(&path)
+                } else {
+                    video::view_path(&path, seek)
+                };
+                let mut child = match video::spawn_live(&ff, &path, &out, &info, seek) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        emit_video(&proxy, &path, "fail", 0, &e, None);
+                        return;
+                    }
+                };
+                let live_url = media::url_live(&out.to_string_lossy());
+                let pid = child.id();
+                video::claim_live(pid);
+                emit_video_at(&proxy, &path, "live", 0, "转码中", Some(live_url), dur, seek);
+
+                if let Some(stdout) = child.stdout.take() {
+                    use std::io::BufRead;
+                    let reader = std::io::BufReader::new(stdout);
+                    let mut last_pct: i32 = -10;
+                    for line in reader.lines().map_while(Result::ok) {
+                        let line = line.trim();
+                        let Some(v) = line.strip_prefix("out_time_ms=") else {
+                            continue;
+                        };
+                        if dur <= 0.0 {
+                            continue;
+                        }
+                        if let Ok(us) = v.trim().parse::<f64>() {
+                            let at = seek + us / 1_000_000.0;
+                            let pct = (at / dur * 100.0).clamp(0.0, 99.0) as i32;
+                            if pct - last_pct >= 3 {
+                                last_pct = pct;
+                                emit_video_at(
+                                    &proxy,
+                                    &path,
+                                    "working",
+                                    pct as u8,
+                                    "转码中",
+                                    None,
+                                    dur,
+                                    seek,
+                                );
+                            }
+                        }
+                    }
+                }
+                let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+                let still_current = video::is_current_live(pid);
+                video::release_live(pid);
+                if !still_current {
+                    // 被后一次播放/跳转顶掉了：丢掉半成品，静默退出
+                    let _ = std::fs::write(video::done_path(&out), b"1");
+                    let _ = std::fs::remove_file(&out);
+                    let _ = std::fs::remove_file(video::done_path(&out));
+                    return;
+                }
+                let out_ok = ok
+                    && std::fs::metadata(&out).map(|m| m.len() > 1024).unwrap_or(false);
+                // 成败都写结束标记，让还挂着的 /live 连接能正常收尾
+                let _ = std::fs::write(video::done_path(&out), b"1");
+                if !full {
+                    // 中途起转的片段：播完就算了，不当作成品，也不打扰前端
+                    if !out_ok {
+                        emit_video_at(&proxy, &path, "fail", 0, "这一段转不出来", None, dur, seek);
+                    }
+                    return;
+                }
+                if out_ok {
+                    let url = media::url_for(&out.to_string_lossy());
+                    emit_video_at(&proxy, &path, "done", 100, "转码完成", Some(url), dur, 0.0);
+                } else {
+                    emit_video(
+                        &proxy,
+                        &path,
+                        "fail",
+                        0,
+                        "转码失败：这个文件 ffmpeg 也解不开",
+                        None,
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// 抽首帧当封面（也写进 cache，退出时一并清掉）
+fn thumb_video(path: String, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        let Some(ff) = video::locate() else {
+            return;
+        };
+        let dur = video::probe(&ff, &path).map(|i| i.duration).unwrap_or(0.0);
+        let Some(img) = video::thumb(&ff, &path, dur) else {
+            return;
+        };
+        let url = media::url_for(&img.to_string_lossy());
+        let payload = json!({
+            "type": "videoThumb",
+            "path": path,
+            "url": url,
+        });
+        let _ = proxy.send_event(UserEvent::Eval(format!(
+            "window.__ft_receive({});",
+            serde_json::to_string(&payload).unwrap_or_else(|_| "null".into())
+        )));
+    });
+}
+
+fn file_json(path: &str) -> Value {
+    if path.is_empty() || !Path::new(path).exists() {
+        return Value::Null;
+    }
+    let p = Path::new(path);
+    let meta = fs::metadata(p).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = file_name_of(path);
+    json!({
+        "path": path,
+        "name": name,
+        "tags": tagcore::get_tags(&name),
+        "size": size,
+        "modified": modified,
+        "preview": preview_json(path, size),
+    })
+}
+
+fn preview_json(path: &str, size: u64) -> Value {
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind = if video::is_video_ext(&ext) {
+        "video"
+    } else {
+        match ext.as_str() {
+            "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "avif" | "ico" => "image",
+            "txt" | "log" | "md" | "json" | "xml" | "csv" | "ini" | "bat" | "cmd" | "rs" | "js"
+            | "css" | "html" | "py" | "java" | "toml" | "yml" | "yaml" => {
+                if size > 3 * 1024 * 1024 {
+                    "none"
+                } else {
+                    "text"
+                }
+            }
+            _ => "none",
+        }
+    };
+    if kind == "none" {
+        json!({"kind": "none", "url": Value::Null, "ext": ext})
+    } else {
+        json!({"kind": kind, "url": media::url_for(path), "ext": ext})
+    }
+}
+
+fn quick_item(path: &str) -> Value {
+    let p = Path::new(path);
+    let meta = fs::metadata(p).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = file_name_of(path);
+    json!({
+        "path": path,
+        "name": name,
+        "tags": tagcore::get_tags(&name),
+        "size": size,
+        "modified": modified,
+    })
+}
+
+fn apply_tags(
+    paths: Vec<String>,
+    tags: Vec<String>,
+    add: bool,
+    state: &Arc<Mutex<AppState>>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let on_head = state
+        .lock()
+        .map(|s| s.store.tag_on_head)
+        .unwrap_or(true);
+
+    let mut changes: Vec<Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for path in &paths {
+        let name = file_name_of(path);
+        let new_name = if add {
+            tagcore::add_tags(&name, &tags, on_head)
+        } else {
+            tagcore::del_tags(&name, &tags, on_head)
+        };
+        if new_name == name {
+            changes.push(json!([path, path]));
+            continue;
+        }
+        match rename_with_retry(path, &new_name) {
+            Ok(new_path) => changes.push(json!([path, new_path])),
+            Err(e) => errors.push(e),
+        }
+    }
+
+    let history;
+    let current;
+    if let Ok(mut st) = state.lock() {
+        if add {
+            st.store.bump(&tags);
+        }
+        let _ = st.store.save();
+        history = history_json(&st.store);
+        current = changes
+            .last()
+            .and_then(|c| c.get(1))
+            .and_then(|x| x.as_str())
+            .map(file_json)
+            .unwrap_or(Value::Null);
+    } else {
+        history = json!([]);
+        current = Value::Null;
+    }
+
+    let text = if errors.is_empty() {
+        format!("已更新 {} 个文件", changes.len())
+    } else {
+        format!("{} 个失败：{}", errors.len(), errors[0])
+    };
+    emit(
+        proxy,
+        json!({
+            "type": "tagged",
+            "changes": changes,
+            "history": history,
+            "file": current,
+            "text": text,
+            "level": if errors.is_empty() { "ok" } else { "error" },
+        }),
+    );
+}
+
+fn rename_with_retry(from: &str, new_name: &str) -> Result<String, String> {
+    let mut last = String::from("重命名失败");
+    for _ in 0..3 {
+        match try_rename(from, new_name) {
+            Ok(p) => return Ok(p),
+            Err(e) => {
+                last = e;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    Err(last)
+}
+
+fn try_rename(from: &str, new_name: &str) -> Result<String, String> {
+    let src = Path::new(from);
+    let dir = src.parent().ok_or_else(|| "路径无效".to_string())?;
+    let target = dir.join(new_name);
+    if target.as_path() == src {
+        return Ok(from.to_string());
+    }
+    if target.exists() {
+        return Err(format!("同名文件已存在：{}", new_name));
+    }
+    fs::rename(src, &target).map_err(|e| format!("重命名失败：{e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn do_search(
+    q: String,
+    with_path: bool,
+    one_layer: bool,
+    scope: String,
+    state: Arc<Mutex<AppState>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    std::thread::spawn(move || {
+        let es = state.lock().ok().and_then(|s| s.es.clone());
+        let es = match es {
+            Some(e) => e,
+            None => {
+                emit(
+                    &proxy,
+                    json!({
+                        "type": "search",
+                        "items": [],
+                        "total": 0,
+                        "error": "没找到 es.exe，请把它放到程序目录或加入 PATH"
+                    }),
+                );
+                return;
+            }
+        };
+        let opts = everything::SearchOpts {
+            query: q,
+            with_path,
+            one_layer,
+            parent: if scope.trim().is_empty() {
+                None
+            } else {
+                Some(scope.trim().to_string())
+            },
+            limit: 4000,
+        };
+        match everything::search(&es, &opts) {
+            Ok(paths) => {
+                let items: Vec<Value> = paths.iter().map(|p| quick_item(p)).collect();
+                emit(
+                    &proxy,
+                    json!({"type": "search", "items": items, "total": items.len()}),
+                );
+            }
+            Err(e) => emit(
+                &proxy,
+                json!({"type": "search", "items": [], "total": 0, "error": e}),
+            ),
+        }
+    });
+}
+
+fn shell_open(path: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
+}
+
+/* ----------------------------- 后台任务 ----------------------------- */
+
+fn spawn_watcher(state: Arc<Mutex<AppState>>, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        explorer::init_com();
+        let mut last_ex: String = String::new();
+        let mut last_third: String = String::new();
+        let mut current: String = String::new();
+        let mut last_group: &'static str = "";
+        let mut last_akey: String = String::new();
+        let mut last_apath: String = String::new();
+
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let watching = state.lock().map(|s| s.watching).unwrap_or(false);
+            if !watching {
+                last_ex.clear();
+                last_third.clear();
+                current.clear();
+                last_group = "";
+                continue;
+            }
+
+            let group = explorer::foreground_group();
+            let group_changed = group != last_group;
+            last_group = group;
+
+            let ex = explorer::selected_path().unwrap_or_default();
+            let third = {
+                match arke::pick() {
+                    Some(p) => {
+                        // 选中项没变就别反复重算
+                        let key = p.paths.join("\u{1}");
+                        if key == last_akey {
+                            last_apath.clone()
+                        } else {
+                            let v = p.paths.first().cloned().unwrap_or_default();
+                            last_akey = key;
+                            last_apath = v.clone();
+                            v
+                        }
+                    }
+                    None => {
+                        last_akey.clear();
+                        last_apath.clear();
+                        String::new()
+                    }
+                }
+            };
+
+            let ex_changed = !ex.is_empty() && ex != last_ex;
+            let third_changed = !third.is_empty() && third != last_third;
+            last_ex = ex.clone();
+            last_third = third.clone();
+
+            // 切到某个程序时优先回显它的选中项；之后取有变化的一方
+            let pick: Option<(String, &'static str)> = if group_changed && group == "arke" && !third.is_empty() {
+                Some((third.clone(), "Arke"))
+            } else if group_changed && group == "explorer" && !ex.is_empty() {
+                Some((ex.clone(), "资源管理器"))
+            } else if third_changed {
+                Some((third, "Arke"))
+            } else if ex_changed {
+                Some((ex, "资源管理器"))
+            } else {
+                None
+            };
+
+            if let Some((p, source)) = pick {
+                if p != current {
+                    current = p.clone();
+                    let _ = proxy.send_event(UserEvent::Detected(p, source.to_string()));
+                }
+            }
+        }
+    });
+}
+
+fn probe_everything(state: Arc<Mutex<AppState>>, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        let es = state.lock().ok().and_then(|s| s.es.clone());
+        let ready = es.map(|e| everything::probe(&e)).unwrap_or(false);
+        if let Ok(mut st) = state.lock() {
+            st.es_ready = ready;
+        }
+        emit(&proxy, status_json(&state));
+    });
+}
+
+#[allow(dead_code)]
+fn unused(_: &BTreeMap<String, u32>, _: &AtomicBool) {
+    let _ = Ordering::Relaxed;
+}

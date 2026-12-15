@@ -1,0 +1,151 @@
+//! 配置与历史标签的持久化。
+//!
+//! 旧版把数据写在 localStorage + 应用目录的 saveDatas.json 里；这里统一放到
+//! `%APPDATA%\file-tags\store.json`（安装目录通常无写权限），首次启动时会尝试
+//! 从旧的 saveDatas.json 导入历史标签与收藏路径。
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Store {
+    /// 历史标签 → 使用次数
+    pub history_a: BTreeMap<String, u32>,
+    /// 第二组历史标签，界面上的「切换历史标签」
+    pub history_b: BTreeMap<String, u32>,
+    pub archive_paths: Vec<String>,
+    pub tag_on_head: bool,
+    pub tag_cache: bool,
+    pub open_preview: bool,
+    pub with_path: bool,
+    pub one_layer: bool,
+    pub simple_mode: bool,
+    /// 简洁模式里的 mini 形态（只留文件名、输入框、固定标签、两排历史标签，窗口贴内容高度、整体半透明）
+    pub simple_mini: bool,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            history_a: BTreeMap::new(),
+            history_b: BTreeMap::new(),
+            archive_paths: Vec::new(),
+            tag_on_head: yes(),
+            tag_cache: yes(),
+            open_preview: yes(),
+            with_path: yes(),
+            one_layer: false,
+            simple_mode: false,
+            simple_mini: false,
+        }
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let dir = Path::new(&appdata).join("file-tags");
+        if fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    std::env::temp_dir().join("file-tags")
+}
+
+pub fn store_file() -> PathBuf {
+    data_dir().join("store.json")
+}
+
+impl Store {
+    pub fn load() -> Self {
+        let path = store_file();
+        let mut store = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<Store>(&text).unwrap_or_default(),
+            Err(_) => Store::default(),
+        };
+        if path.exists() {
+            return store;
+        }
+        // 首次运行：尝试从旧版 saveDatas.json 迁移历史标签
+        if let Some(legacy) = find_legacy_save() {
+            if let Ok(text) = fs::read_to_string(&legacy) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(map) = v.get("hisAddTags").and_then(|m| m.as_object()) {
+                        for (k, n) in map {
+                            store
+                                .history_a
+                                .insert(k.clone(), n.as_u64().unwrap_or(1) as u32);
+                        }
+                    }
+                    // 第二组历史标签（界面上「切换历史标签」用的那一组）
+                    if let Some(map) = v.get("hisAddTags2").and_then(|m| m.as_object()) {
+                        for (k, n) in map {
+                            store
+                                .history_b
+                                .insert(k.clone(), n.as_u64().unwrap_or(1) as u32);
+                        }
+                    }
+                    if let Some(arr) = v.get("archivePath").and_then(|a| a.as_array()) {
+                        for p in arr {
+                            if let Some(s) = p.as_str() {
+                                store.archive_paths.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = store.save();
+        store
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
+        fs::write(store_file(), text)
+    }
+
+    /// 记一次标签使用
+    pub fn bump(&mut self, tags: &[String]) {
+        for t in tags {
+            *self.history_a.entry(t.clone()).or_insert(0) += 1;
+        }
+    }
+
+    /// 按首字母取历史标签（按次数倒序）
+    pub fn top_tags(&self, head: &str, limit: usize) -> Vec<(String, u32)> {
+        let mut list: Vec<(String, u32)> = self
+            .history_a
+            .iter()
+            .filter(|(tag, _)| head == "*" || crate::tagcore::head_letter(tag) == head)
+            .map(|(tag, n)| (tag.clone(), *n))
+            .collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        list.truncate(limit);
+        list
+    }
+
+    pub fn swap_history(&mut self) {
+        std::mem::swap(&mut self.history_a, &mut self.history_b);
+    }
+}
+
+fn find_legacy_save() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("saveDatas.json"));
+            candidates.push(dir.join("resources").join("app").join("saveDatas.json"));
+        }
+    }
+    // 开发时从项目根目录启动
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("saveDatas.json"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
