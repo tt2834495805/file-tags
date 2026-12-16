@@ -490,6 +490,16 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .opts-block { flex: 0 0 auto; padding: 9px 16px 9px; border-bottom: 1px solid var(--line-soft); }
 .opts-block .sec-title { margin: 0 0 8px; }
 .opts-block .switches { margin-top: 0; padding-top: 0; border-top: 0; }
+.switches.opts-row { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; }
+.opt-item {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px;
+  border: 0; border-radius: 6px; background: transparent;
+  font-size: 12px; color: var(--text-2); cursor: pointer;
+}
+.opt-item:hover { background: #efedf8; color: var(--text); }
+.opt-item.on { color: var(--text); font-weight: 600; }
+.opt-item .dot { flex: 0 0 auto; }
+.opt-sep { color: #d5d3e0; font-size: 11px; user-select: none; }
 .switch { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .switch input { display: none; }
 .switch i {

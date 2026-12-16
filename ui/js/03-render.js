@@ -367,9 +367,19 @@ function renderDetail() {
 
 /** 三个配置开关与选中状态无关，空态也要显示真实状态 */
 function renderSwitches() {
-  $('swHead').checked = !!S.settings.tagOnHead;
-  $('swCache').checked = !!S.settings.tagCache;
-  $('swPreview').checked = !!S.settings.openPreview;
+  const vals = {
+    tagOnHead: !!S.settings.tagOnHead,
+    tagCache: !!S.settings.tagCache,
+    openPreview: !!S.settings.openPreview,
+    simpleAutoplay: S.settings.simpleAutoplay !== false,
+  };
+  document.querySelectorAll('.opt-item').forEach((b) => {
+    const on = !!vals[b.dataset.opt];
+    b.classList.toggle('on', on);
+    const dot = b.querySelector('.dot');
+    if (dot) dot.className = 'dot ' + (on ? 'green' : 'gray');
+    b.title = `${b.textContent.trim()}：${on ? '开' : '关'}`;
+  });
 }
 
 /** 切换预览块的显示状态，并同步高度拖拽条（只有预览在显示时才露出） */
@@ -380,8 +390,12 @@ function setPreviewShown(box, on, cls) {
   if (!on) box.innerHTML = '';
 }
 
+const normalAuto = { last: '', done: '' };
+
 function renderPreview(pv) {
   const box = $('preview');
+  const curPath = (S.current && S.current.path) || '';
+  if (curPath && curPath !== normalAuto.last) { normalAuto.last = curPath; normalAuto.done = ''; }
   // 正在内嵌播放时不重建，否则一打标签视频就断了
   if (box.dataset.mode === 'playing') return;
   if (!pv) {
@@ -409,6 +423,11 @@ function renderPreview(pv) {
     } else {
       box.innerHTML = `<video src="${pv.url}" muted preload="auto" playsinline></video>` + cover;
       watchFrame(box, path);
+    }
+    // 自动播放（与简洁模式共用设置）：切换到视频时自动内嵌起播
+    if (S.settings.simpleAutoplay !== false && normalAuto.done !== path) {
+      normalAuto.done = path;
+      playInline();
     }
   } else if (pv.kind === 'text') {
     setPreviewShown(box, true, pv.ext === 'md' ? 'md' : 'text');
@@ -848,10 +867,15 @@ function stopInline() {
   PL = null;
   if (document.body.classList.contains('simple-on')) {
     // 手动停止 / 离开当前文件后，别在同一文件上自动重播；切到别的文件仍会正常自动播
-    simpleAutoPath = stoppedPath;
+    simpleAuto.last = stoppedPath;
+    simpleAuto.done = stoppedPath;
     renderSimplePreview();
-  } else if (S.current && S.current.preview) renderPreview(S.current.preview);
-  else setPreviewShown(box, false);
+  } else {
+    normalAuto.last = stoppedPath;
+    normalAuto.done = stoppedPath;
+    if (S.current && S.current.preview) renderPreview(S.current.preview);
+    else setPreviewShown(box, false);
+  }
 }
 
 /* 图片 / 文本：铺满详情卡片放大看 */
@@ -994,11 +1018,11 @@ function renderSimple() {
   requestAnimationFrame(syncMiniHeight);
 }
 
-let simpleAutoPath = '';
+let simpleAuto = { last: '', done: '' };
 
 /** 简洁模式（非 mini）的预览区：图片 / 文本直接看，视频点一下就在卡片里播 */
 function renderSimplePreview(forceAuto) {
-  if (forceAuto) simpleAutoPath = '';
+  if (forceAuto) simpleAuto.done = '';
   const box = $('smPreview');
   if (!box) return;
   const toggle = $('smPvToggle');
@@ -1020,6 +1044,7 @@ function renderSimplePreview(forceAuto) {
     return;
   }
   const f = S.current;
+  if (f && f.path !== simpleAuto.last) { simpleAuto.last = f.path; simpleAuto.done = ''; }
   // 正在播当前文件：打标签触发的重绘不打断播放
   if (box.dataset.mode === 'playing') {
     if (f && box.dataset.path === f.path) return;
@@ -1079,8 +1104,8 @@ function renderSimplePreview(forceAuto) {
       playInline();
     };
     // 切换文件自动播放（默认开）：只对刚切过来的文件自动起播一次
-    if (auto && simpleAutoPath !== f.path) {
-      simpleAutoPath = f.path;
+    if (auto && simpleAuto.done !== f.path) {
+      simpleAuto.done = f.path;
       playInline();
     }
   }

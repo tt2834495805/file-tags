@@ -460,9 +460,17 @@ function wireEvents() {
     applyMini(on);
     send({ cmd: 'simple_mini', on });
   };
-  $('swHead').onchange = (e) => send({ cmd: 'set', key: 'tagOnHead', value: e.target.checked });
-  $('swCache').onchange = (e) => send({ cmd: 'set', key: 'tagCache', value: e.target.checked });
-  $('swPreview').onchange = (e) => { send({ cmd: 'set', key: 'openPreview', value: e.target.checked }); if (e.target.checked && S.current) send({ cmd: 'select', path: S.current.path }); };
+  document.querySelectorAll('.opt-item').forEach((b) => {
+    b.onclick = () => {
+      const key = b.dataset.opt;
+      const cur = key === 'tagOnHead' ? !!S.settings.tagOnHead
+        : key === 'tagCache' ? !!S.settings.tagCache
+        : key === 'openPreview' ? !!S.settings.openPreview
+        : S.settings.simpleAutoplay !== false;
+      send({ cmd: 'set', key, value: !cur });
+      if (key === 'openPreview' && !cur && S.current) send({ cmd: 'select', path: S.current.path });
+    };
+  });
 
   $('smAdd').onclick = () => {
     const raw = $('smInput').value;
