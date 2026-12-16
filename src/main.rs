@@ -28,10 +28,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use tao::event::{Event, WindowEvent};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Icon, WindowBuilder};
@@ -146,6 +146,28 @@ fn paint_placeholder(window: &tao::window::Window) {
 }
 
 /// tao 窗口句柄转 windows-rs HWND。
+/// 存档里的普通模式窗口几何是否还在当前虚拟屏幕内（换显示器 / 拔副屏后别把窗口还原到屏幕外）。
+/// 尺寸不合理（过小 / 过大）也当作无效。
+fn geom_on_screen(x: i32, y: i32, w: u32, h: u32) -> bool {
+    if !(480..=16000).contains(&w) || !(360..=12000).contains(&h) {
+        return false;
+    }
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+        };
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        // 标题栏中间那一点至少落在虚拟屏幕内，用户还能拖回来
+        let title_x = x + (w as i32) / 2;
+        let title_y = y + 20;
+        vw > 0 && vh > 0 && title_x >= vx && title_x <= vx + vw && title_y >= vy && title_y <= vy + vh
+    }
+}
+
 fn hwnd_of(window: &tao::window::Window) -> HWND {
     HWND(window.hwnd() as *mut core::ffi::c_void)
 }
@@ -365,7 +387,18 @@ fn main() {
     // 托盘常驻：关闭窗口只隐藏，监听不停，点托盘恢复。
     tray::spawn(proxy.clone());
 
-    let window = WindowBuilder::new()
+    // 上次普通模式的窗口几何：换显示器 / 拔副屏后可能落在屏幕外，校验不通过就按默认居中
+    let saved_geom: Option<(i32, i32, u32, u32, bool)> = state.lock().ok().and_then(|st| {
+        match (st.store.win_x, st.store.win_y, st.store.win_w, st.store.win_h) {
+            (Some(x), Some(y), Some(w), Some(h)) if geom_on_screen(x, y, w, h) => {
+                Some((x, y, w, h, st.store.win_max.unwrap_or(false)))
+            }
+            _ => None,
+        }
+    });
+    let simple_at_boot = state.lock().map(|st| st.store.simple_mode).unwrap_or(false);
+
+    let mut wb = WindowBuilder::new()
         .with_title("FileTags")
         .with_window_icon(window_icon())
         .with_inner_size(LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT))
@@ -375,9 +408,16 @@ fn main() {
         // 无边框阴影会给窗口垫一层不透明的 frame，透明就废了；先关掉，建完再打开
         .with_undecorated_shadow(false)
         // 透明窗口：mini 模式下靠 CSS 半透明背景透出桌面
-        .with_transparent(true)
-        .build(&event_loop)
-        .expect("无法创建窗口");
+        .with_transparent(true);
+    if !simple_at_boot {
+        if let Some((x, y, w, h, maxed)) = saved_geom {
+            wb = wb
+                .with_inner_size(PhysicalSize::new(w, h))
+                .with_position(PhysicalPosition::new(x, y))
+                .with_maximized(maxed);
+        }
+    }
+    let window = wb.build(&event_loop).expect("无法创建窗口");
     window.set_undecorated_shadow(true);
     // WebView2 起来要一秒多；这期间窗口若是透明的，屏幕上什么都没有，看着就像没启动。
     // 先给窗口类挂一个白底画刷，让白面板在窗口建好（约 0.1-0.2s）就出现。
@@ -458,14 +498,27 @@ fn main() {
         if let Ok(mut st) = state.lock() {
             st.watching = true;
         }
-        normal_geom = Some((
+        // 优先用存档里上次普通模式的几何，没有才退回启动时的默认值
+        normal_geom = Some(saved_geom.unwrap_or((
             boot_pos.map(|p| p.x).unwrap_or(0),
             boot_pos.map(|p| p.y).unwrap_or(0),
             boot_size.width,
             boot_size.height,
             false,
-        ));
+        )));
     }
+
+    // 普通模式下实时跟踪的窗口矩形（最大化时不覆盖，保留最大化前的位置大小）
+    let mut normal_rect: (i32, i32, u32, u32) = saved_geom
+        .map(|(x, y, w, h, _)| (x, y, w, h))
+        .unwrap_or((
+            boot_pos.map(|p| p.x).unwrap_or(0),
+            boot_pos.map(|p| p.y).unwrap_or(0),
+            boot_size.width,
+            boot_size.height,
+        ));
+    // 几何变化后延迟落盘（拖拽过程中事件很多，等安静 700ms 再写）
+    let mut geom_dirty_at: Option<Instant> = None;
 
     // 启动就停在 mini：先按整窗半透明开，前端就绪后如需毛玻璃会再请求采样。
     glass::set_mini(hwnd_of(&window), simple_active && mini_active && !backdrop::ENABLED);
@@ -475,7 +528,11 @@ fn main() {
 
     let run_state = state.clone();
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        // 有几何变化等待落盘时用 WaitUntil 定个闹钟；AboutToWait 也会走这里，不能无条件重置成 Wait
+        *control_flow = match geom_dirty_at {
+            Some(t) => ControlFlow::WaitUntil(t + Duration::from_millis(800)),
+            None => ControlFlow::Wait,
+        };
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -487,6 +544,17 @@ fn main() {
             }
 
             Event::UserEvent(UserEvent::Exit) => {
+                // 退出前把还没落盘的窗口几何写掉
+                if geom_dirty_at.is_some() && !simple_active {
+                    if let Ok(mut st) = run_state.lock() {
+                        st.store.win_x = Some(normal_rect.0);
+                        st.store.win_y = Some(normal_rect.1);
+                        st.store.win_w = Some(normal_rect.2);
+                        st.store.win_h = Some(normal_rect.3);
+                        st.store.win_max = Some(window.is_maximized());
+                        let _ = st.store.save();
+                    }
+                }
                 tray::shutdown();
                 video::clear();
                 *control_flow = ControlFlow::Exit;
@@ -598,13 +666,67 @@ fn main() {
                 }
             }
 
-            // 拖窗/移动后重新采样，底图始终跟着背后的画面走
+            // 拖窗/移动后重新采样，底图始终跟着背后的画面走；同时记录普通模式的窗口位置
             Event::WindowEvent {
                 event: WindowEvent::Moved(_),
                 ..
             } => {
                 if simple_active && mini_active && backdrop::ENABLED {
                     backdrop::refresh(hwnd_of(&window), proxy.clone());
+                }
+                if !simple_active && !window.is_minimized() && !window.is_maximized() {
+                    if let Ok(pos) = window.outer_position() {
+                        let size = window.inner_size();
+                        if size.width >= 300 && size.height >= 180 {
+                            normal_rect = (pos.x, pos.y, size.width, size.height);
+                            geom_dirty_at = Some(Instant::now());
+                            *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(800));
+                        }
+                    }
+                }
+            }
+
+            // 普通模式窗口大小变化 / 最大化切换：非最大化时更新矩形，最大化只记标记（等落盘时再读）
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                if !simple_active && !window.is_minimized() {
+                    if window.is_maximized() {
+                        geom_dirty_at = Some(Instant::now());
+                        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(800));
+                    } else {
+                        let size = window.inner_size();
+                        if size.width >= 300 && size.height >= 180 {
+                            let pos = window.outer_position().ok();
+                            normal_rect = (
+                                pos.map(|p| p.x).unwrap_or(normal_rect.0),
+                                pos.map(|p| p.y).unwrap_or(normal_rect.1),
+                                size.width,
+                                size.height,
+                            );
+                            geom_dirty_at = Some(Instant::now());
+                            *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(800));
+                        }
+                    }
+                }
+            }
+
+            // 几何变化安静下来 → 写进 store.json
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                if geom_dirty_at.map(|t| t.elapsed() >= Duration::from_millis(750)).unwrap_or(false) {
+                    geom_dirty_at = None;
+                    if !simple_active {
+                        let maxed = window.is_maximized();
+                        if let Ok(mut st) = run_state.lock() {
+                            st.store.win_x = Some(normal_rect.0);
+                            st.store.win_y = Some(normal_rect.1);
+                            st.store.win_w = Some(normal_rect.2);
+                            st.store.win_h = Some(normal_rect.3);
+                            st.store.win_max = Some(maxed);
+                            let _ = st.store.save();
+                        }
+                    }
                 }
             }
 

@@ -42,6 +42,12 @@ pub struct Store {
     pub video_mute: Option<bool>,
     /// 上次播放位置：路径 → 秒（最多保留 300 条）
     pub video_pos: BTreeMap<String, f32>,
+    /// 普通模式窗口几何：上次退出时的位置 / 大小 / 是否最大化（物理像素）
+    pub win_x: Option<i32>,
+    pub win_y: Option<i32>,
+    pub win_w: Option<u32>,
+    pub win_h: Option<u32>,
+    pub win_max: Option<bool>,
 }
 
 /// 固定标签默认值（老存档里没有这个字段时用）
@@ -72,6 +78,11 @@ impl Default for Store {
             video_vol: None,
             video_mute: None,
             video_pos: BTreeMap::new(),
+            win_x: None,
+            win_y: None,
+            win_w: None,
+            win_h: None,
+            win_max: None,
         }
     }
 }
