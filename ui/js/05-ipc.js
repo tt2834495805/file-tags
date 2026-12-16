@@ -109,6 +109,18 @@ window.__ft_receive = function (raw) {
         render();
       }
       break;
+    case 'restored': {
+      const before = { oneLayer: !!S.settings.oneLayer, withPath: !!S.settings.withPath };
+      S.settings = Object.assign(S.settings, msg.settings || {});
+      S.fixedTags = msg.fixedTags || [];
+      S.archivePaths = msg.archivePaths || [];
+      S.searchHistory = msg.searchHistory || [];
+      S.tags = msg.history || S.tags;
+      render();
+      const changed = before.oneLayer !== !!S.settings.oneLayer || before.withPath !== !!S.settings.withPath;
+      if (changed && S.query && S.view === 'files') setTimeout(doSearch, 30);
+      break;
+    }
     case 'searchHistory':
       S.searchHistory = msg.items || [];
       if (!$('searchHistPop').hidden) renderSearchHist();

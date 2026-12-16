@@ -327,6 +327,19 @@ fn main() {
         return;
     }
 
+    // 命令行排障：直接把指定备份 JSON 恢复到存档（不出窗口）
+    if let Some(pos) = argv.iter().position(|a| a == "--import-test") {
+        let path = argv.get(pos + 1).cloned().unwrap_or_default();
+        if !path.is_empty() {
+            let st = Arc::new(Mutex::new(AppState::new()));
+            match restore_backup(&st, &path, None) {
+                Ok(msg) => println!("ok {msg}"),
+                Err(e) => println!("err {e}"),
+            }
+        }
+        return;
+    }
+
     let state = Arc::new(Mutex::new(AppState::new()));
     boot_mark("AppState::new");
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -471,6 +484,11 @@ fn main() {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
+                }
+                // 隐藏到托盘时 tao 会把 WS_EX_LAYERED 样式一起清掉，重新亮出来要按当前形态补回去，
+                // 否则 mini 的半透明从托盘恢复后就没了。
+                if simple_active && mini_active && !backdrop::ENABLED {
+                    glass::set_mini(hwnd, true);
                 }
                 // 从托盘回来时背后的画面可能早变了，重采一次
                 if simple_active && mini_active && backdrop::ENABLED {
@@ -971,6 +989,16 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             }
         }
 
+        // 从备份恢复：选一个导出过的 file-tags-backup-*.json，还原设置 / 固定标签 / 收藏路径 / 历史标签 / 搜索历史
+        "import_backup" => {
+            let path = explorer::pick_json_file(HWND(std::ptr::null_mut()), "选择要恢复的 FileTags 备份");
+            let Some(path) = path else { return };
+            match restore_backup(state, &path, Some(proxy)) {
+                Ok(msg) => toast(proxy, &msg, "ok"),
+                Err(e) => toast(proxy, &format!("导入失败：{e}"), "error"),
+            }
+        }
+
         "archive_del" => {
             let dir = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
             if let Ok(mut st) = state.lock() {
@@ -1207,6 +1235,96 @@ fn write_backup(
     fs::write(root.join(&csv_name), csv.as_bytes())?;
     fs::write(root.join(&files_csv_name), fcsv.as_bytes())?;
     Ok(json_name)
+}
+
+/// 从备份 JSON 恢复 store 里的配置与标签（不含 simple_mode / simple_mini，避免窗口形态突变）。
+/// 恢复成功后推一条 `restored` 消息，前端据此刷新界面。
+fn restore_backup(
+    state: &Arc<Mutex<AppState>>,
+    path: &str,
+    proxy: Option<&EventLoopProxy<UserEvent>>,
+) -> Result<String, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| "不是有效的 JSON 文件".to_string())?;
+    if v.get("app").and_then(|x| x.as_str()) != Some("FileTags") {
+        return Err("这不是 FileTags 导出的备份文件".into());
+    }
+    let mut st = state.lock().map_err(|_| "状态被锁定".to_string())?;
+    let s = &mut *st;
+    if let Some(set) = v.get("settings") {
+        if let Some(b) = set.get("tagOnHead").and_then(|x| x.as_bool()) {
+            s.store.tag_on_head = b;
+        }
+        if let Some(b) = set.get("tagCache").and_then(|x| x.as_bool()) {
+            s.store.tag_cache = b;
+        }
+        if let Some(b) = set.get("openPreview").and_then(|x| x.as_bool()) {
+            s.store.open_preview = b;
+        }
+        if let Some(b) = set.get("withPath").and_then(|x| x.as_bool()) {
+            s.store.with_path = b;
+        }
+        if let Some(b) = set.get("oneLayer").and_then(|x| x.as_bool()) {
+            s.store.one_layer = b;
+        }
+    }
+    if let Some(arr) = v.get("fixedTags").and_then(|x| x.as_array()) {
+        let tags: Vec<String> = arr
+            .iter()
+            .filter_map(|x| x.as_str())
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .take(12)
+            .collect();
+        if !tags.is_empty() {
+            s.store.fixed_tags = tags;
+        }
+    }
+    if let Some(arr) = v.get("archivePaths").and_then(|x| x.as_array()) {
+        s.store.archive_paths = arr
+            .iter()
+            .filter_map(|x| x.as_str())
+            .map(|x| x.to_string())
+            .collect();
+    }
+    if let Some(arr) = v.get("searchHistory").and_then(|x| x.as_array()) {
+        s.store.search_history = arr
+            .iter()
+            .filter_map(|x| x.as_str())
+            .take(20)
+            .map(|x| x.to_string())
+            .collect();
+    }
+    let mut restored_tags = 0usize;
+    if let Some(ha) = v.get("historyA") {
+        if let Ok(map) = serde_json::from_value::<BTreeMap<String, u32>>(ha.clone()) {
+            restored_tags = map.len();
+            s.store.history_a = map;
+        }
+    }
+    if let Some(hb) = v.get("historyB") {
+        if let Ok(map) = serde_json::from_value::<BTreeMap<String, u32>>(hb.clone()) {
+            s.store.history_b = map;
+        }
+    }
+    s.store.save().map_err(|e| e.to_string())?;
+    let payload = json!({
+        "type": "restored",
+        "settings": settings_json(&s.store),
+        "fixedTags": s.store.fixed_tags,
+        "archivePaths": s.store.archive_paths,
+        "searchHistory": s.store.search_history,
+        "history": history_json(&s.store),
+    });
+    drop(st);
+    if let Some(p) = proxy {
+        emit(p, payload);
+    }
+    Ok(format!(
+        "已从备份恢复：{} 个历史标签、{} 个固定标签",
+        restored_tags,
+        state.lock().map(|x| x.store.fixed_tags.len()).unwrap_or(0)
+    ))
 }
 
 fn str_list(v: &Value, key: &str) -> Vec<String> {

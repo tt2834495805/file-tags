@@ -1,5 +1,39 @@
 /* ---------------- 交互 ---------------- */
 
+let checkboxAnchor = '';
+
+/** 当前页的文件列表（分页后的切片） */
+function pageSlice() {
+  return visibleFiles().slice((S.page - 1) * S.size, S.page * S.size);
+}
+
+/** 复选框点击：普通点击 = 单个；按住 Shift = 从上一个点过的行连选/连取消 */
+function onCheckClick(e) {
+  const check = e.target.closest('input[data-check]');
+  if (!check) return false;
+  const p = check.dataset.check;
+  const list = pageSlice();
+  if (e.shiftKey && checkboxAnchor && checkboxAnchor !== p) {
+    const a = list.findIndex((f) => f.path === checkboxAnchor);
+    const b = list.findIndex((f) => f.path === p);
+    if (a >= 0 && b >= 0) {
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      for (let i = lo; i <= hi; i++) {
+        if (check.checked) S.multi.add(list[i].path);
+        else S.multi.delete(list[i].path);
+      }
+      checkboxAnchor = p;
+      render();
+      return true;
+    }
+  }
+  check.checked ? S.multi.add(p) : S.multi.delete(p);
+  checkboxAnchor = p;
+  render();
+  return true;
+}
+
 /* 打字时按当前这一段筛历史标签：支持汉字片段和拼音首字母（sb → 社保） */
 function filterHistory() {
   const active = document.activeElement;
@@ -187,16 +221,11 @@ function wireEvents() {
       .map((f) => ({ path: f.path, name: f.name, tags: f.tags }));
     send({ cmd: 'export_backup', files });
   };
+  $('btnImport').onclick = () => send({ cmd: 'import_backup' });
   $('btnCtxMenu').onclick = () => send({ cmd: 'ctx_menu', on: !S.ctxMenu });
 
   $('rows').addEventListener('click', (e) => {
-    const check = e.target.closest('input[data-check]');
-    if (check) {
-      const p = check.dataset.check;
-      check.checked ? S.multi.add(p) : S.multi.delete(p);
-      render();
-      return;
-    }
+    if (onCheckClick(e)) return;
     const op = e.target.closest('[data-op]');
     const row = e.target.closest('.row');
     if (!row) return;
@@ -214,8 +243,8 @@ function wireEvents() {
   });
 
   $('checkAll').onchange = (e) => {
-    const list = visibleFiles().slice((S.page - 1) * S.size, S.page * S.size);
-    list.forEach((f) => e.target.checked ? S.multi.add(f.path) : S.multi.delete(f.path));
+    pageSlice().forEach((f) => e.target.checked ? S.multi.add(f.path) : S.multi.delete(f.path));
+    checkboxAnchor = '';
     render();
   };
 
@@ -441,6 +470,20 @@ function wireEvents() {
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+    // Ctrl+A：全选当前页（再按一次取消本页全选）
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+      if (!document.body.classList.contains('simple-on') && S.view === 'files') {
+        e.preventDefault();
+        const list = pageSlice();
+        if (list.length) {
+          const allOn = list.every((f) => S.multi.has(f.path));
+          list.forEach((f) => allOn ? S.multi.delete(f.path) : S.multi.add(f.path));
+          checkboxAnchor = '';
+          render();
+        }
+      }
+      return;
+    }
     // 简洁模式（含 mini）：空格 = 暂存/取消暂存当前文件，凑一批一起打标签
     if (document.body.classList.contains('simple-on') && (e.key === ' ' || e.key === 'Spacebar')) {
       if (tag === 'BUTTON' || tag === 'A') return;
@@ -525,6 +568,7 @@ function wireTable() {
   // 表格区被标签/收藏视图替换后需要重新绑定
   bindPager();
   $('rows').addEventListener('click', (e) => {
+    if (onCheckClick(e)) return;
     const op = e.target.closest('[data-op]');
     const row = e.target.closest('.row');
     if (!row) return;
@@ -542,8 +586,8 @@ function wireTable() {
   });
 
   $('checkAll').onchange = (e) => {
-    const list = visibleFiles().slice((S.page - 1) * S.size, S.page * S.size);
-    list.forEach((f) => e.target.checked ? S.multi.add(f.path) : S.multi.delete(f.path));
+    pageSlice().forEach((f) => e.target.checked ? S.multi.add(f.path) : S.multi.delete(f.path));
+    checkboxAnchor = '';
     render();
   };
 

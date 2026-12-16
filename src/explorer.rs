@@ -133,6 +133,43 @@ pub fn pick_folder_title(owner: HWND, title: &str) -> Option<String> {
     }
 }
 
+/// 弹「打开文件」对话框选一个 JSON 备份（导入恢复用）。
+pub fn pick_json_file(owner: HWND, title: &str) -> Option<String> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OPENFILENAMEW, OPEN_FILENAME_FLAGS, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+        OFN_PATHMUSTEXIST,
+    };
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let filter_w: Vec<u16> = "FileTags 备份 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let mut file = vec![0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter_w.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: PCWSTR(title_w.as_ptr()),
+        Flags: OPEN_FILENAME_FLAGS(
+            OFN_EXPLORER.0 | OFN_FILEMUSTEXIST.0 | OFN_PATHMUSTEXIST.0,
+        ),
+        ..Default::default()
+    };
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if !ok.as_bool() {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(0);
+    let path = String::from_utf16_lossy(&file[..len]);
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
 #[allow(dead_code)]
 fn unused_title(_: PCWSTR) {}
 
