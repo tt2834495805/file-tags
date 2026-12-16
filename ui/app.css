@@ -330,9 +330,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   border-bottom: 1px solid var(--line);
 }
 .detail-head h2 { margin: 0; font-size: 12.5px; font-weight: 600; letter-spacing: .01em; }
-.dh-actions { display: flex; gap: 2px; }
-.dh-actions .icon-btn { width: 26px; height: 26px; border-color: transparent; background: transparent; border-radius: 7px; }
-.dh-actions .icon-btn:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.dh-actions { display: flex; gap: 6px; }
 .detail-body {
   flex: 0 1 auto; overflow-y: auto; scrollbar-gutter: stable; padding: 8px 16px 10px;
   display: flex; flex-direction: column; min-height: 120px;
@@ -490,25 +488,19 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 .switches { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 /* 详情面板顶部的配置块：固定在表头下面，不随详情内容滚动 */
-.opts-block { flex: 0 0 auto; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); }
+.opts-block { flex: 0 0 auto; padding: 9px 16px 9px; border-bottom: 1px solid var(--line-soft); }
 .opts-block .sec-title { margin: 0 0 8px; }
 .opts-block .switches { margin-top: 0; padding-top: 0; border-top: 0; }
-.switches.opts-row { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; row-gap: 6px; }
+.switches.opts-row { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; }
 .opt-item {
-  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px;
-  border: 1px solid transparent; border-radius: 999px; background: transparent;
-  font-size: 11.5px; white-space: nowrap; color: var(--text-2); cursor: pointer;
-  transition: background .12s, color .12s, border-color .12s;
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px;
+  border: 0; border-radius: 6px; background: transparent;
+  font-size: 12px; color: var(--text-2); cursor: pointer;
 }
 .opt-item:hover { background: #efedf8; color: var(--text); }
-.opt-item.on {
-  background: var(--accent-soft); border-color: var(--accent-line);
-  color: var(--accent); font-weight: 600;
-}
-.opt-item.on:hover { background: #e6dfff; }
-.opt-item .dot { flex: 0 0 auto; width: 7px; height: 7px; }
-.opt-item.on .dot.green { box-shadow: 0 0 0 3px rgba(34, 197, 94, .16); }
-.opt-sep { width: 1px; height: 12px; margin: 0 2px; background: var(--line); color: transparent; font-size: 0; overflow: hidden; user-select: none; }
+.opt-item.on { color: var(--text); font-weight: 600; }
+.opt-item .dot { flex: 0 0 auto; }
+.opt-sep { color: #d5d3e0; font-size: 11px; user-select: none; }
 .switch { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .switch input { display: none; }
 .switch i {
