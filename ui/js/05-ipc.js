@@ -111,6 +111,8 @@ window.__ft_receive = function (raw) {
     case 'settings': {
         const before = { oneLayer: !!S.settings.oneLayer, withPath: !!S.settings.withPath };
         S.settings = Object.assign(S.settings, msg.settings || {});
+        syncGridFromSettings();
+        applyFontScale(S.settings.fontScale);
         render();
         // 搜索相关的开关切换后立刻重搜，免得用户以为开关没反应
         const changed = before.oneLayer !== !!S.settings.oneLayer || before.withPath !== !!S.settings.withPath;
@@ -124,6 +126,7 @@ window.__ft_receive = function (raw) {
         if (msg.dir) {
           const dir = msg.path.replace(/[\\/]+$/, '') + '\\';
           S.view = 'files';
+          if (typeof resetLocalFilter === 'function') resetLocalFilter(false);
           $('searchInput').value = dir;
           toggleSearchHist(false);
           render();
@@ -131,6 +134,10 @@ window.__ft_receive = function (raw) {
           break;
         }
         S.current = S.files.find((f) => f.path === msg.path) || { path: msg.path, name: baseName(msg.path), tags: [], size: 0, modified: 0 };
+        if (document.body.classList.contains('float-on')) {
+          S.floatAnchorPending = true;
+          S.floatAnchorPath = msg.path;
+        }
         send({ cmd: 'select', path: msg.path });
         render();
       }
@@ -138,6 +145,8 @@ window.__ft_receive = function (raw) {
     case 'restored': {
       const before = { oneLayer: !!S.settings.oneLayer, withPath: !!S.settings.withPath };
       S.settings = Object.assign(S.settings, msg.settings || {});
+      syncGridFromSettings();
+      applyFontScale(S.settings.fontScale);
       S.fixedTags = msg.fixedTags || [];
       S.archivePaths = msg.archivePaths || [];
       S.searchHistory = msg.searchHistory || [];
@@ -157,6 +166,7 @@ window.__ft_receive = function (raw) {
       if (msg.esInstance) $('instText').textContent = msg.esInstance;
       render(); break;
     case 'simple': setSimple(!!msg.on); break;
+    case 'float': setFloat(!!msg.on); break;
     case 'simpleMini': applyMini(!!msg.on); break;
     case 'toast': toast(msg.text, msg.level || 'info'); break;
     case 'backup':
@@ -206,9 +216,7 @@ window.__ft_receive = function (raw) {
           if (v && v.getAttribute('src') !== msg.url) {
             hidePrep();
             if (PL) PL.live = false;
-            v.controls = true;
-            const ctl = box.querySelector('.pv-ctl');
-            if (ctl) ctl.hidden = true;
+            showProgress(box);
             v.src = msg.url;
             try { v.load(); } catch (e) {}
             v.play().catch(() => {});
@@ -237,6 +245,8 @@ window.__ft_receive = function (raw) {
     case 'videoThumb': {
       const c = V(msg.path);
       c.thumb = msg.url;
+      if (typeof signalGridThumbDone === 'function') signalGridThumbDone(msg.path);
+      if (typeof updateGridThumb === 'function') updateGridThumb(msg.path, msg.url);
       if (document.body.classList.contains('simple-on')) {
         if (S.current && S.current.path === msg.path) renderSimplePreview();
         break;
@@ -266,6 +276,8 @@ function taglistOf(path) {
 
 function applyState(msg) {
   S.settings = msg.settings || {};
+  S.grid = !!S.settings.gridMode;
+  applyFontScale(S.settings.fontScale);
   S.fixedTags = msg.fixedTags || [];
   S.searchHistory = msg.searchHistory || [];
   S.ctxMenu = !!msg.ctxMenu;
@@ -282,13 +294,54 @@ function applyState(msg) {
   if (msg.esInstance) $('instText').textContent = msg.esInstance;
   const arg = (msg.argv && msg.argv.length > 1) ? msg.argv[1] : '';
   if (arg && !/^-{1,2}/.test(arg)) {
+    if (typeof resetLocalFilter === 'function') resetLocalFilter(false);
     $('searchInput').value = arg;
     S.query = arg;
     doSearch();
   } else {
     render();
   }
-  if (msg.settings && msg.settings.simpleMode) setSimple(true);
+  if (msg.settings && msg.settings.floatMode) {
+    setSimple(true);
+    setFloat(true);
+  } else if (msg.settings && msg.settings.simpleMode) setSimple(true);
+}
+
+/* 悬浮跟随是简洁 / mini 模式上的叠加效果：保留当前形态、尺寸与可见状态，不强制切布局 */
+function setFloat(on) {
+  const was = document.body.classList.contains('float-on');
+  document.body.classList.toggle('float-on', on);
+  document.documentElement.classList.toggle('float-on', on);
+  if (on) {
+    S.settings.floatMode = true;
+    if (!document.body.classList.contains('simple-on')) setSimple(true);
+    renderSimple();
+  } else if (was || S.settings.floatMode) {
+    S.settings.floatMode = false;
+    S.floatAnchorPending = false;
+    if (S._floatTimer) { clearTimeout(S._floatTimer); S._floatTimer = 0; }
+    renderSimple();
+  }
+  syncFloatBtn();
+}
+
+function scheduleFloatAnchor() {
+  if (!document.body.classList.contains('float-on')) return;
+  const path = S.floatAnchorPath;
+  if (!path) return;
+  if (S._floatTimer) clearTimeout(S._floatTimer);
+  S._floatTimer = setTimeout(() => {
+    S._floatTimer = 0;
+    if (!document.body.classList.contains('float-on') || S.floatAnchorPath !== path) return;
+    const chip = document.querySelector('#smHistory .chip');
+    const el = chip || document.getElementById('smHistory');
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    S.floatAnchorPending = false;
+    send({ cmd: 'float_anchor', path, x, y, vw: window.innerWidth, vh: window.innerHeight });
+  }, 60);
 }
 
 function setSimple(on) {
@@ -302,9 +355,15 @@ function setSimple(on) {
     applyMini(!!S.settings.simpleMini);
   } else {
     S.settings.simpleMode = false;
+    S.settings.floatMode = false;
+    S.floatAnchorPending = false;
+    if (S._floatTimer) { clearTimeout(S._floatTimer); S._floatTimer = 0; }
+    document.body.classList.remove('float-on');
+    document.documentElement.classList.remove('float-on');
     S.simpleStash = [];
     // 退出简洁模式高度由后端按进入前几何还原，这里不要抢着发高度
     applyMini(false, false);
     render();
+    syncFloatBtn();
   }
 }

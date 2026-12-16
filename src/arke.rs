@@ -75,48 +75,41 @@ pub fn pick() -> Option<Pick> {
 
 /// 从 `state` 的回复里挑出「最近用的那个窗口 → 活动标签 → 活动窗格」的选中项。
 ///
-/// 每一层都保证恰好一个 `active: true`；万一没有（旧版本 / 未知状态），退回按顺序取第一个。
+/// 只在活动窗口的活动标签的活动窗格里找，绝不翻别的标签/窗格：改名等操作会让当前
+/// 窗格短暂没有选中项，若退而取别的标签里的旧选中项，小窗就会莫名跳到别的文件。
 fn pick_from(v: &serde_json::Value) -> Option<Pick> {
     let wins = v.get("windows")?.as_array()?;
-    let win = wins
-        .iter()
-        .find(|x| flag(x, "active"))
-        .or_else(|| wins.first())?;
+    let win = active_or_single(wins)?;
 
     let tabs = win.get("tabs")?.as_array()?;
-    let mut tab_order: Vec<&serde_json::Value> = Vec::new();
-    if let Some(t) = tabs.iter().find(|x| flag(x, "active")) {
-        tab_order.push(t);
+    let tab = active_or_single(tabs)?;
+
+    let panes = tab.get("panes")?.as_array()?;
+    let pane = active_or_single(panes)?;
+
+    let paths: Vec<String> = pane
+        .get("selection")
+        .and_then(|s| s.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    if paths.is_empty() {
+        return None;
     }
-    tab_order.extend(tabs.iter());
+    Some(Pick { paths })
+}
 
-    for tab in tab_order {
-        let panes = match tab.get("panes").and_then(|p| p.as_array()) {
-            Some(p) => p,
-            None => continue,
-        };
-        let mut pane_order: Vec<&serde_json::Value> = Vec::new();
-        if let Some(p) = panes.iter().find(|x| flag(x, "active")) {
-            pane_order.push(p);
-        }
-        pane_order.extend(panes.iter());
-
-        for pane in pane_order {
-            let paths: Vec<String> = pane
-                .get("selection")
-                .and_then(|s| s.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str())
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if paths.is_empty() {
-                continue;
-            }
-            return Some(Pick { paths });
-        }
+/// 取 `active: true` 的那一项；旧版本/未知状态没有标记时，仅当数组里只有一项才退回用它。
+fn active_or_single(items: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    if let Some(x) = items.iter().find(|x| flag(x, "active")) {
+        return Some(x);
+    }
+    if items.len() == 1 {
+        return items.first();
     }
     None
 }

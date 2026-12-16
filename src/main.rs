@@ -28,7 +28,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
@@ -39,7 +39,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+    GetCursorPos, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
 };
 use wry::{http::Request, WebViewBuilder};
 
@@ -62,6 +63,16 @@ enum UserEvent {
     Window_(String),
     /// 切换简洁模式
     Simple(bool),
+    /// 悬浮跟随模式：隐藏主界面，选中文件时在鼠标旁弹出简洁窗，失焦隐藏
+    Float(bool),
+    /// 前端量好第一个历史标签的位置，后端据此把窗口摆到鼠标下面
+    FloatAnchor {
+        path: String,
+        x: f64,
+        y: f64,
+        vw: f64,
+        vh: f64,
+    },
     /// 简洁模式的 mini 形态：窗口高度贴着内容走
     SimpleSize(f64),
     /// mini 形态开关：开启时整窗半透明
@@ -411,7 +422,11 @@ fn main() {
             _ => None,
         }
     });
-    let simple_at_boot = state.lock().map(|st| st.store.simple_mode).unwrap_or(false);
+    let simple_at_boot = state
+        .lock()
+        .map(|st| st.store.simple_mode || st.store.float_mode)
+        .unwrap_or(false);
+    let float_at_boot = state.lock().map(|st| st.store.float_mode).unwrap_or(false);
 
     let mut wb = WindowBuilder::new()
         .with_title("FileTags")
@@ -434,6 +449,10 @@ fn main() {
     }
     let window = wb.build(&event_loop).expect("无法创建窗口");
     window.set_undecorated_shadow(true);
+    // 悬浮模式启动时主界面不需要出现，等资源管理器选中文件再弹出小窗
+    if float_at_boot {
+        window.set_visible(false);
+    }
     // WebView2 起来要一秒多；这期间窗口若是透明的，屏幕上什么都没有，看着就像没启动。
     // 先给窗口类挂一个白底画刷，让白面板在窗口建好（约 0.1-0.2s）就出现。
     paint_placeholder(&window);
@@ -495,18 +514,16 @@ fn main() {
     let boot_size = window.inner_size();
     // 进入简洁模式前的正常模式几何：(x, y, w, h, 是否最大化)
     let mut normal_geom: Option<(i32, i32, u32, u32, bool)> = None;
-    // 当前是否简洁模式 / mini 形态，决定要不要开整窗半透明
-    let mut simple_active = state
-        .lock()
-        .map(|st| st.store.simple_mode)
-        .unwrap_or(false);
+    // 当前是否简洁模式 / 悬浮跟随 / mini 形态，决定要不要开整窗半透明
+    let mut simple_active = simple_at_boot;
+    let mut float_active = float_at_boot;
     let mut mini_active = state
         .lock()
         .map(|st| st.store.simple_mini)
         .unwrap_or(false);
 
     // 上次退出时停在简洁模式：窗口直接做成小窗，别让界面简洁了窗口还占一屏
-    if state.lock().map(|st| st.store.simple_mode).unwrap_or(false) {
+    if simple_at_boot {
         window.set_always_on_top(true);
         window.set_inner_size(LogicalSize::new(SIMPLE_WIDTH, SIMPLE_HEIGHT));
         // 简洁模式靠监听吃饭，启动即开，省得进来还得手动点一下
@@ -536,6 +553,12 @@ fn main() {
     let mut geom_dirty_at: Option<Instant> = None;
     // 退出简洁模式后隔几十毫秒再核对一次几何：Windows/tao 偶尔会把尺寸吃掉几像素
     let mut restore_fix: Option<((i32, i32), (u32, u32), Instant)> = None;
+    // 悬浮跟随模式：当前小窗是否可见、待定位的文件与点击时鼠标位置
+    let mut float_visible = false;
+    let mut float_focused = false;
+    let mut float_pending_path = String::new();
+    let mut float_pending_cursor: Option<(i32, i32)> = None;
+    let mut float_current = String::new();
 
     // 启动就停在 mini：先按整窗半透明开，前端就绪后如需毛玻璃会再请求采样。
     glass::set_mini(hwnd_of(&window), simple_active && mini_active && !backdrop::ENABLED);
@@ -548,11 +571,14 @@ fn main() {
         // 有几何变化等待落盘时用 WaitUntil 定个闹钟；AboutToWait 也会走这里，不能无条件重置成 Wait
         let geom_at = geom_dirty_at.map(|t| t + Duration::from_millis(800));
         let fix_at = restore_fix.map(|(_, _, t)| t + Duration::from_millis(80));
-        *control_flow = match (geom_at, fix_at) {
-            (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
-            (Some(a), None) => ControlFlow::WaitUntil(a),
-            (None, Some(b)) => ControlFlow::WaitUntil(b),
-            (None, None) => ControlFlow::Wait,
+        // 悬浮小窗可见时定时瞄一眼前台程序：切去别的软件就收起（没点过小窗时靠它兜底）
+        let float_at = if float_visible {
+            Some(Instant::now() + Duration::from_millis(140))
+        } else {
+            None
+        };
+        *control_flow = match (geom_at, fix_at, float_at) {
+            (a, b, c) => [a, b, c].into_iter().flatten().min().map(ControlFlow::WaitUntil).unwrap_or(ControlFlow::Wait),
         };
         match event {
             Event::WindowEvent {
@@ -584,13 +610,30 @@ fn main() {
             }
 
             Event::UserEvent(UserEvent::ShowWindow) => {
+                // 悬浮跟随中从托盘 / 再次启动点回来：只取消悬浮并显示当前简洁 / mini 窗口，
+                // 不退出简洁模式，也不恢复普通主界面几何。
+                if float_active {
+                    float_active = false;
+                    float_visible = false;
+                    float_focused = false;
+                    float_pending_path.clear();
+                    float_pending_cursor = None;
+                    float_current.clear();
+                    if let Ok(mut st) = run_state.lock() {
+                        st.store.float_mode = false;
+                        let _ = st.store.save();
+                    }
+                    emit(&proxy, json!({"type": "float", "on": false}));
+                }
                 window.set_visible(true);
                 window.set_minimized(false);
                 window.set_focus();
                 // 后台进程抢前台常被 Windows 拦住，补一次原生恢复 + 置前。
+                // 注意 SW_RESTORE 会把已最大化的窗口还原成小窗，最大化得走 SW_SHOWMAXIMIZED。
                 let hwnd = hwnd_of(&window);
+                let maxed_now = window.is_maximized();
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = ShowWindow(hwnd, if maxed_now { SW_SHOWMAXIMIZED } else { SW_RESTORE });
                     let _ = SetForegroundWindow(hwnd);
                 }
                 // 隐藏到托盘时 tao 会把 WS_EX_LAYERED 样式一起清掉，重新亮出来要按当前形态补回去，
@@ -610,12 +653,41 @@ fn main() {
 
             Event::UserEvent(UserEvent::Detected(path, source)) => {
                 let is_dir = Path::new(&path).is_dir();
-                let js = format!(
-                    "window.__ft_receive({});",
-                    serde_json::to_string(&json!({"type": "detected", "path": path, "source": source, "dir": is_dir}))
-                        .unwrap_or_else(|_| "null".into())
-                );
-                let _ = webview.evaluate_script(&js);
+                let mut skip_float = false;
+                if float_active {
+                    if is_dir {
+                        skip_float = true;
+                    } else {
+                        // 打标签改名会让选中路径变成新文件名，属于同一个文件：只刷新内容，不重新弹窗
+                        let same = float_visible && same_logical_file(&float_current, &path);
+                        if !same {
+                            let mut pt = windows::Win32::Foundation::POINT::default();
+                            float_pending_cursor = unsafe {
+                                if GetCursorPos(&mut pt).is_ok() {
+                                    Some((pt.x, pt.y))
+                                } else {
+                                    None
+                                }
+                            };
+                            float_pending_path = path.clone();
+                            if float_visible {
+                                unsafe {
+                                    let _ = ShowWindow(hwnd_of(&window), SW_HIDE);
+                                }
+                                float_visible = false;
+                                float_focused = false;
+                            }
+                        }
+                    }
+                }
+                if !skip_float {
+                    let js = format!(
+                        "window.__ft_receive({});",
+                        serde_json::to_string(&json!({"type": "detected", "path": path, "source": source, "dir": is_dir}))
+                            .unwrap_or_else(|_| "null".into())
+                    );
+                    let _ = webview.evaluate_script(&js);
+                }
             }
 
             Event::UserEvent(UserEvent::Window_(action)) => match action.as_str() {
@@ -690,6 +762,32 @@ fn main() {
                 }
             }
 
+            // 悬浮跟随窗口失焦就隐藏，等下次选中文件再弹出
+            Event::WindowEvent {
+                event: WindowEvent::Focused(focused),
+                ..
+            } => {
+                if !focused && float_active && float_visible {
+                    // WebView 子窗口获得内部焦点时，顶层窗口也会收到一次 Focused(false)，
+                    // 但系统前台窗口仍是自己：只有真正切到别的程序才隐藏。
+                    let hwnd = hwnd_of(&window);
+                    let still_ours = unsafe {
+                        let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+                        fg == hwnd
+                            || windows::Win32::UI::WindowsAndMessaging::IsChild(hwnd, fg).as_bool()
+                    };
+                    if float_focused && !still_ours {
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        float_visible = false;
+                        float_focused = false;
+                    }
+                } else if focused && float_active && float_visible {
+                    float_focused = true;
+                }
+            }
+
             // 拖窗/移动后重新采样，底图始终跟着背后的画面走；同时记录普通模式的窗口位置
             Event::WindowEvent {
                 event: WindowEvent::Moved(_),
@@ -738,6 +836,31 @@ fn main() {
 
             // 几何变化安静下来 → 写进 store.json；顺带核对退出简洁模式后的还原结果
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                if float_active && float_visible {
+                    let hwnd = hwnd_of(&window);
+                    let fg = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                    };
+                    let ours = fg == hwnd
+                        || unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::IsChild(hwnd, fg).as_bool()
+                        };
+                    if !ours {
+                        let g = explorer::foreground_group();
+                        let away = g == "other"
+                            || (g == "explorer"
+                                && explorer::selected_path().unwrap_or_default().is_empty());
+                        if away {
+                            // 弹出走的是原生 ShowWindow(SW_SHOWNOACTIVATE)，Tao 缓存的可见状态还是 false，
+                            // 这里必须也用原生隐藏，否则 window.set_visible(false) 会被当成无变化跳过。
+                            unsafe {
+                                let _ = ShowWindow(hwnd, SW_HIDE);
+                            }
+                            float_visible = false;
+                            float_focused = false;
+                        }
+                    }
+                }
                 if let Some((pos, size, at)) = restore_fix {
                     if at.elapsed() >= Duration::from_millis(70) {
                         restore_fix = None;
@@ -774,7 +897,150 @@ fn main() {
             }
 
 
+            Event::UserEvent(UserEvent::Float(on)) => {
+                if on && !float_active {
+                    // 悬浮跟随是简洁 / mini 模式上的叠加效果：保留当前窗口样式、尺寸与可见状态
+                    if !simple_active {
+                        // 防御：从普通模式直接开启时，先按上次 mini 形态进入简洁模式
+                        if normal_geom.is_none() {
+                            let maxed = window.is_maximized();
+                            let pos = window.outer_position().ok();
+                            let size = window.inner_size();
+                            normal_geom = Some((
+                                pos.map(|p| p.x).unwrap_or(0),
+                                pos.map(|p| p.y).unwrap_or(0),
+                                size.width,
+                                size.height,
+                                maxed,
+                            ));
+                        }
+                        if window.is_maximized() {
+                            window.set_maximized(false);
+                        }
+                        simple_active = true;
+                        mini_active = run_state
+                            .lock()
+                            .map(|st| st.store.simple_mini)
+                            .unwrap_or(false);
+                        window.set_inner_size(LogicalSize::new(SIMPLE_WIDTH, SIMPLE_HEIGHT));
+                        emit(&proxy, json!({"type": "simple", "on": true}));
+                    }
+                    float_active = true;
+                    float_visible = true;
+                    float_focused = true;
+                    float_pending_path.clear();
+                    float_pending_cursor = None;
+                    float_current.clear();
+                    window.set_always_on_top(true);
+                    let mut turned_on = false;
+                    if let Ok(mut st) = run_state.lock() {
+                        if !st.watching {
+                            st.watching = true;
+                            turned_on = true;
+                        }
+                        st.store.float_mode = true;
+                        st.store.simple_mode = true;
+                        let _ = st.store.save();
+                    }
+                    if turned_on {
+                        emit(&proxy, status_json(&run_state));
+                    }
+                    emit(&proxy, json!({"type": "float", "on": true}));
+                } else if !on && float_active {
+                    let was_visible = float_visible;
+                    float_active = false;
+                    float_visible = false;
+                    float_focused = false;
+                    float_pending_path.clear();
+                    float_pending_cursor = None;
+                    float_current.clear();
+                    if let Ok(mut st) = run_state.lock() {
+                        st.store.float_mode = false;
+                        let _ = st.store.save();
+                    }
+                    emit(&proxy, json!({"type": "float", "on": false}));
+                    // 取消悬浮后保留当前简洁 / mini 窗口；如果之前被悬浮隐藏了，重新亮出来
+                    if !was_visible {
+                        let hwnd = hwnd_of(&window);
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        }
+                    }
+                }
+            }
+
+            Event::UserEvent(UserEvent::FloatAnchor { path, x, y, vw, vh }) => {
+                if float_active
+                    && !float_pending_path.is_empty()
+                    && same_logical_file(&float_pending_path, &path)
+                    && x.is_finite()
+                    && y.is_finite()
+                    && vw > 0.0
+                    && vh > 0.0
+                {
+                    if let Some((cx, cy)) = float_pending_cursor {
+                        let inner = window.inner_size();
+                        // CSS 像素 → 物理像素（按当前 DPI 缩放）
+                        let scale = if inner.width > 0 {
+                            inner.width as f64 / vw
+                        } else {
+                            1.0
+                        };
+                        let w = inner.width as i32;
+                        let h = inner.height as i32;
+                        let (left, top, right, bottom) = cursor_work_area(cx, cy);
+                        let max_x = (right - w).max(left);
+                        let max_y = (bottom - h).max(top);
+                        let px = ((cx as f64 - x * scale).round() as i32).clamp(left, max_x);
+                        let py = ((cy as f64 - y * scale).round() as i32).clamp(top, max_y);
+                        let _ = window.set_outer_position(PhysicalPosition::new(px, py));
+                        float_visible = true;
+                        float_focused = false;
+                        float_current = path.clone();
+                        float_pending_path.clear();
+                        float_pending_cursor = None;
+                        let hwnd = hwnd_of(&window);
+                        // 不抢前台焦点：资源管理器保持激活，用户可以接着点下一个文件；
+                        // 小窗只以 topmost 浮在鼠标旁，点标签时才自然拿到焦点。
+                        if simple_active && mini_active {
+                            if backdrop::ENABLED {
+                                glass::set_mini(hwnd, false);
+                                backdrop::set_hidden_from_capture(hwnd, true);
+                            } else {
+                                glass::set_mini(hwnd, true);
+                            }
+                        } else {
+                            // 普通简洁窗口保持不透明，别把 mini 的毛玻璃/整窗透明带进来
+                            glass::set_mini(hwnd, false);
+                            if backdrop::ENABLED {
+                                backdrop::set_hidden_from_capture(hwnd, false);
+                            }
+                        }
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        }
+                        if simple_active && mini_active && backdrop::ENABLED {
+                            backdrop::refresh(hwnd, proxy.clone());
+                        }
+                    }
+                }
+            }
+
             Event::UserEvent(UserEvent::Simple(on)) => {
+                // 退出简洁模式时顺带停掉悬浮跟随，避免残留 topmost / 隐藏状态
+                if !on && float_active {
+                    float_active = false;
+                    float_visible = false;
+                    float_focused = false;
+                    float_pending_path.clear();
+                    float_pending_cursor = None;
+                    float_current.clear();
+                    if let Ok(mut st) = run_state.lock() {
+                        st.store.float_mode = false;
+                        let _ = st.store.save();
+                    }
+                    emit(&proxy, json!({"type": "float", "on": false}));
+                }
                 simple_active = on;
                 if on {
                     // 记住进入前的正常模式几何，退出时原样还回去
@@ -856,6 +1122,52 @@ fn main() {
 
 /* ----------------------------- 与前端通信 ----------------------------- */
 
+/// 同一个文件被我们改名后路径会变（多了 [标签] 前缀）：比较时去掉文件名前面的标签段。
+fn same_logical_file(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let key = |p: &str| -> String {
+        let path = Path::new(p);
+        let dir = path
+            .parent()
+            .and_then(|d| d.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let mut rest = name;
+        while rest.starts_with('[') {
+            if let Some(end) = rest.find(']') {
+                rest = rest[end + 1..].trim_start();
+            } else {
+                break;
+            }
+        }
+        format!("{}\\{}", dir, rest.to_lowercase())
+    };
+    key(a) == key(b)
+}
+
+/// 鼠标所在显示器的工作区（用于把悬浮小窗夹在屏幕内，别跑到看不见的地方）。
+fn cursor_work_area(cx: i32, cy: i32) -> (i32, i32, i32, i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            return (r.left, r.top, r.right, r.bottom);
+        }
+    }
+    (0, 0, 1920, 1080)
+}
+
 pub(crate) fn emit(proxy: &EventLoopProxy<UserEvent>, value: Value) {
     let js = format!(
         "window.__ft_receive({});",
@@ -878,10 +1190,13 @@ fn settings_json(st: &store::Store) -> Value {
         "openPreview": st.open_preview,
         "withPath": st.with_path,
         "oneLayer": st.one_layer,
+        "gridMode": st.grid_mode,
         "simpleMode": st.simple_mode,
+        "floatMode": st.float_mode,
         "simpleMini": st.simple_mini,
         "simplePreview": st.simple_preview,
         "simpleAutoplay": st.simple_autoplay,
+        "fontScale": if st.font_scale == 0 { 100 } else { st.font_scale.clamp(80, 150) },
     })
 }
 
@@ -1003,6 +1318,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if paths.is_empty() || tags.is_empty() {
                 return;
             }
+            mute_watcher();
             tagops::apply_tags(paths, tags, true, state, proxy);
         }
 
@@ -1012,6 +1328,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if path.is_empty() || tag.is_empty() {
                 return;
             }
+            mute_watcher();
             tagops::apply_tags(vec![path], vec![tag], false, state, proxy);
         }
 
@@ -1022,6 +1339,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if paths.is_empty() || tags.is_empty() {
                 return;
             }
+            mute_watcher();
             tagops::apply_tags(paths, tags, false, state, proxy);
         }
 
@@ -1036,6 +1354,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 toast(proxy, "这个文件没有标签", "info");
                 return;
             }
+            mute_watcher();
             tagops::apply_tags(vec![path], tags, false, state, proxy);
         }
 
@@ -1045,6 +1364,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if path.is_empty() || name.is_empty() {
                 return;
             }
+            mute_watcher();
             match tagops::rename_with_retry(&path, &name) {
                 Ok(new_path) => {
                     tagops::record_undo(state, vec![(path.clone(), new_path.clone())]);
@@ -1090,7 +1410,10 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
         }
 
         // 撤销上一次改名：把那一批文件按反序改回原名
-        "undo_rename" => tagops::undo_last(state, proxy),
+        "undo_rename" => {
+            mute_watcher();
+            tagops::undo_last(state, proxy);
+        }
 
         // 标签改名/合并：当前搜索结果里带 [from] 的文件统一换成 [to]
         "rename_tag" => {
@@ -1100,6 +1423,7 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if from.is_empty() || to.is_empty() || paths.is_empty() {
                 return;
             }
+            mute_watcher();
             tagops::rename_tag(from, to, paths, state, proxy);
         }
 
@@ -1368,6 +1692,9 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                         st.store.one_layer = !st.store.one_layer;
                         label = format!("只搜一层：{}", if st.store.one_layer { "开" } else { "关" });
                     }
+                    "gridView" => {
+                        st.store.grid_mode = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.grid_mode);
+                    }
                     "simple" => {
                         want_simple = Some(v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.simple_mode));
                     }
@@ -1378,6 +1705,18 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                     "simpleAutoplay" => {
                         st.store.simple_autoplay = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.simple_autoplay);
                         label = format!("切换文件自动播放：{}", if st.store.simple_autoplay { "开" } else { "关" });
+                    }
+                    "fontScale" => {
+                        let cur = if st.store.font_scale == 0 { 100 } else { st.store.font_scale.clamp(80, 150) };
+                        let raw = v
+                            .get("value")
+                            .and_then(|x| x.as_f64())
+                            .map(|n| n.round() as i64)
+                            .unwrap_or(cur as i64);
+                        // 以 5% 为步进对齐，避免拖出奇怪的比例
+                        let snapped = ((raw as f64 / 5.0).round() * 5.0) as i64;
+                        st.store.font_scale = snapped.clamp(80, 150) as u32;
+                        label = format!("字体大小：{}%", st.store.font_scale);
                     }
                     _ => {}
                 }
@@ -1394,6 +1733,28 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
         "simple" => {
             let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
             let _ = proxy.send_event(UserEvent::Simple(on));
+        }
+
+        // 悬浮跟随模式开关
+        "float" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
+            let _ = proxy.send_event(UserEvent::Float(on));
+        }
+
+        // 前端量好第一个历史标签在窗口里的位置，后端据此把窗口摆到鼠标下方
+        "float_anchor" => {
+            let path = v
+                .get("path")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let x = v.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let y = v.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let vw = v.get("vw").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let vh = v.get("vh").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            if !path.is_empty() {
+                let _ = proxy.send_event(UserEvent::FloatAnchor { path, x, y, vw, vh });
+            }
         }
 
         // mini 形态开关：记住状态，下次进简洁模式直接按上次的形态来
@@ -1770,6 +2131,10 @@ fn restore_backup(
             }
             if let Some(b) = set.get("oneLayer").and_then(|x| x.as_bool()) {
                 s.store.one_layer = b;
+            }
+            if let Some(n) = set.get("fontScale").and_then(|x| x.as_f64()) {
+                let snapped = ((n.round() as i64 as f64 / 5.0).round() * 5.0) as i64;
+                s.store.font_scale = snapped.clamp(80, 150) as u32;
             }
         }
     }
@@ -2181,6 +2546,20 @@ fn quick_item(path: &str) -> Value {
 
 /// 每次搜索递增；旧搜索的回调发现代号变了就自行停车，避免把旧结果灌到新列表里。
 static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
+/// 打标签 / 重命名会改写文件名，文件管理器紧接着上报的选中项可能还停在旧状态或跳走；
+/// 给 watcher 一小段静音期，避免刚打完标签小窗内容被切到别的文件。
+static WATCH_MUTE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn mute_watcher() {
+    WATCH_MUTE_UNTIL.store(now_ms() + 800, Ordering::Relaxed);
+}
 /// 检查代号 + 发消息要原子：否则旧线程刚检查完代号，新线程先发了一批，旧消息会插进去
 static SEARCH_EMIT_LOCK: Mutex<()> = Mutex::new(());
 
@@ -2296,6 +2675,26 @@ fn spawn_watcher(state: Arc<Mutex<AppState>>, proxy: EventLoopProxy<UserEvent>) 
         let mut last_akey: String = String::new();
         let mut last_apath: String = String::new();
 
+        // 启动就在悬浮跟随模式时，先把当前已选中的文件当基线：主界面保持隐藏，
+        // 等用户真的点了新文件再弹窗（否则一启动就会弹在旧选中项上）。
+        if state.lock().map(|s| s.store.float_mode).unwrap_or(false) {
+            let group = explorer::foreground_group();
+            let ex = explorer::selected_path().unwrap_or_default();
+            let third = arke::pick()
+                .and_then(|p| p.paths.first().cloned())
+                .unwrap_or_default();
+            last_group = group;
+            last_ex = ex.clone();
+            last_third = third.clone();
+            current = if group == "arke" && !third.is_empty() {
+                third
+            } else if !ex.is_empty() {
+                ex
+            } else {
+                String::new()
+            };
+        }
+
         loop {
             // 有事件就马上醒来，没有就等满兜底间隔
             let _ = rx.recv_timeout(Duration::from_millis(2000));
@@ -2342,21 +2741,29 @@ fn spawn_watcher(state: Arc<Mutex<AppState>>, proxy: EventLoopProxy<UserEvent>) 
             last_ex = ex.clone();
             last_third = third.clone();
 
-            // 切到某个程序时优先回显它的选中项；之后取有变化的一方
-            let pick: Option<(String, &'static str)> = if group_changed && group == "arke" && !third.is_empty() {
-                Some((third.clone(), "Arke"))
-            } else if group_changed && group == "explorer" && !ex.is_empty() {
-                Some((ex.clone(), "资源管理器"))
-            } else if third_changed {
-                Some((third, "Arke"))
-            } else if ex_changed {
-                Some((ex, "资源管理器"))
+            // 只跟随当前前台的资源管理器 / Arke 的选中项：
+            // 用户点开小窗打标签时前台变成自己，此时后台文件管理器里残余的选中项变化不能把文件切走。
+            let pick: Option<(String, &'static str)> = if group == "arke" && !third.is_empty() {
+                if group_changed || third_changed {
+                    Some((third.clone(), "Arke"))
+                } else {
+                    None
+                }
+            } else if group == "explorer" && !ex.is_empty() {
+                if group_changed || ex_changed {
+                    Some((ex.clone(), "资源管理器"))
+                } else {
+                    None
+                }
             } else {
                 None
             };
 
             if let Some((p, source)) = pick {
-                if p != current {
+                if now_ms() < WATCH_MUTE_UNTIL.load(Ordering::Relaxed) {
+                    // 静音期只更新内部基线，不把小窗切走
+                    current = p;
+                } else if p != current {
                     current = p.clone();
                     let _ = proxy.send_event(UserEvent::Detected(p, source.to_string()));
                 }

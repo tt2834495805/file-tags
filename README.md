@@ -6,13 +6,13 @@
 
 **标签写进文件名，而不是数据库。**
 
-9.5 MB 的 Windows 本地文件标签管理器 · Rust + 系统 WebView2
+10 MB 的 Windows 本地文件标签管理器 · Rust + 系统 WebView2
 没有 Electron，没有索引库，没有后台服务。
 
 <p>
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable%20gnu-dea584?logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows%2010%2F11-x64-0078d4?logo=windows&logoColor=white" />
-  <img alt="size" src="https://img.shields.io/badge/exe-9.5%20MB-22c55e" />
+  <img alt="size" src="https://img.shields.io/badge/exe-10%20MB-22c55e" />
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-blue" />
 </p>
 

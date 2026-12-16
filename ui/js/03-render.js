@@ -2,15 +2,59 @@
 function render() {
   renderNavCounts();
   renderPageHead();
+  syncViewToggle();
+  syncLocalFilterUI();
   renderFilterBar();
   renderExtBar();
   if (typeof renderBatchBar === 'function') renderBatchBar();
   if (S.view === 'files') { rebuildViewsIfNeeded(); renderRows(); }
-  else if (S.view === 'tags') renderTagView();
+  else { disconnectGridObserver(); if (S.view === 'tags') renderTagView(); }
   renderArchivePop();
   renderDetail();
   renderStatus();
   renderSimple();
+}
+
+/** 后端存档里的网格视图偏好同步到本地状态 */
+function syncGridFromSettings() {
+  const want = !!(S.settings && S.settings.gridMode);
+  if (want === !!S.grid) return;
+  S.grid = want;
+  const box = $('rows');
+  if (box) box.dataset.sig = '';
+}
+
+/** 结果内二次筛选控件状态：搜索框高亮、按钮文案、占位提示 */
+function syncLocalFilterUI() {
+  const btn = $('btnLocalFilter');
+  const box = $('searchBox');
+  const inp = $('searchInput');
+  const on = !!S.localActive;
+  if (btn) {
+    btn.hidden = S.view !== 'files' || (!S.files.length && !on);
+    btn.classList.toggle('on', on);
+    btn.title = on ? '退出结果内筛选，恢复完整结果' : '在当前结果内二次筛选（不重新搜索）';
+    const txt = btn.querySelector('.sbl-text');
+    if (txt) txt.textContent = on ? '退出筛选' : '结果内';
+  }
+  if (box) box.classList.toggle('local-mode', on);
+  if (inp) {
+    inp.placeholder = on
+      ? (S.files.length ? `在当前 ${S.files.length} 条结果中筛选，空格分多个词，-词排除` : '在当前结果中筛选…')
+      : '搜索文件，Everything 语法，如 *.mp4 或 报告';
+  }
+}
+
+/** 顶部列表 / 缩略图视图切换按钮：只在文件视图显示，并记住上次选择 */
+function syncViewToggle() {
+  const btn = $('btnGrid');
+  if (!btn) return;
+  btn.hidden = S.view !== 'files';
+  const grid = !!S.grid;
+  btn.innerHTML = icon(grid ? 'list' : 'grid');
+  btn.title = grid ? '切换回列表视图' : '切换到缩略图视图';
+  btn.setAttribute('aria-pressed', grid ? 'true' : 'false');
+  btn.classList.toggle('active', grid);
 }
 
 /** 活动筛选标签条：点标签累加到这里，× 移除，可切 AND / OR */
@@ -95,28 +139,40 @@ function renderRows() {
   const start = (S.page - 1) * S.size;
   const slice = list.slice(start, start + S.size);
   const box = $('rows');
+  const grid = !!S.grid;
+  const head = $('tableHead');
+  if (head) head.hidden = grid;
+  box.classList.toggle('grid', grid);
 
-  // 行内容签名：路径 + 标签 + 查询词。没变就只补选中 / 勾选状态，不重建整表 DOM
-  let sig = '';
+  // 行 / 卡片内容签名：路径 + 标签 + 查询词。没变就只补选中 / 勾选状态，不重建整表 DOM
+  let sig = grid ? 'g\u0004' : 'l\u0004';
   for (let i = 0; i < slice.length; i++) {
     const f = slice[i];
     sig += f.path + '\u0002' + (f.tags || []).join('\u0001') + '\u0003';
   }
-  sig = S.query + '\u0004' + (S.searching ? '1' : '0') + '\u0004' + slice.length + '\u0004' + sig;
+  sig = S.query + '\u0004' + (S.localActive ? (S.localQuery || '') : '') + '\u0004' + (S.searching ? '1' : '0') + '\u0004' + slice.length + '\u0004' + sig;
 
   if (slice.length && sig === box.dataset.sig) {
     patchRowStates(box, slice);
+    if (grid) observeGridThumbs(box);
   } else {
     box.dataset.sig = sig;
+    disconnectGridObserver();
     if (!slice.length) {
+      const localFiltered = !!(S.localActive && S.localQuery);
       const filtered = !!(S.query || (S.filterTags && S.filterTags.length));
       box.innerHTML = S.searching
         ? `<div class="empty">正在搜索…</div>`
-        : S.extFilter && baseFiles().length
-          ? `<div class="empty">当前扩展名筛选下没有文件<br /><span>点上方「全部」或再点一次扩展名取消筛选</span></div>`
-          : filtered
-            ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
-            : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
+        : localFiltered
+          ? `<div class="empty">当前结果里没有匹配的文件<br /><span>换个筛选词，或点搜索框里的「退出筛选」恢复完整结果</span></div>`
+          : S.extFilter && baseFiles().length
+            ? `<div class="empty">当前扩展名筛选下没有文件<br /><span>点上方「全部」或再点一次扩展名取消筛选</span></div>`
+            : filtered
+              ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
+              : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
+    } else if (grid) {
+      box.innerHTML = slice.map(gridCardHtml).join('');
+      observeGridThumbs(box);
     } else {
       box.innerHTML = slice.map((f) => {
         const kind = kindOf(f.name);
@@ -129,7 +185,7 @@ function renderRows() {
           <div class="check"><input type="checkbox" data-check="${esc(f.path)}"${checked} /></div>
           <div class="file-cell">
             <div class="ftile ${kind}">${icon(kind === 'file' ? 'file' : kind)}</div>
-            <div class="fname" title="${esc(f.path)}">${highlight(f.name, S.query)}</div>
+            <div class="fname" title="${esc(f.path)}">${highlight(f.name, highlightQuery())}</div>
           </div>
           <div class="tags">${shown}${more}</div>
           <div class="cell-dim">${fmtSize(f.size)}</div>
@@ -144,7 +200,7 @@ function renderRows() {
     }
   }
 
-  $('pgInfo').textContent = `共 ${list.length} 项${S.multi.size ? ` · 已选 ${S.multi.size}` : ''}`;
+  $('pgInfo').textContent = `共 ${list.length} 项${S.localActive && S.localQuery ? '（结果内筛选）' : ''}${S.multi.size ? ` · 已选 ${S.multi.size}` : ''}`;
   $('pgCur').textContent = `${S.page} / ${pages}`;
   $('pgPrev').disabled = S.page <= 1;
   $('pgNext').disabled = S.page >= pages;
@@ -157,13 +213,166 @@ function renderRows() {
   });
 }
 
+function mediaUrl(path) {
+  if (!S.port) return '';
+  return `http://127.0.0.1:${S.port}/file?path=${encodeURIComponent(path)}`;
+}
+
+/** 缩略图网格里的单个文件卡片 */
+function gridCardHtml(f) {
+  const kind = kindOf(f.name);
+  const c = kind === 'vid' ? V(f.path) : null;
+  const tags = f.tags || [];
+  const shown = tags.slice(0, 2).map((t) => `<span class="tag-mini">${esc(t)}</span>`).join('');
+  const more = tags.length > 2 ? `<span class="more">+${tags.length - 2}</span>` : '';
+  const isCur = S.current && S.current.path === f.path ? ' current' : '';
+  const checked = S.multi.has(f.path) ? ' checked' : '';
+  let media = '';
+  let hasThumb = false;
+  if (kind === 'img') {
+    const u = mediaUrl(f.path);
+    hasThumb = !!u;
+    media = u
+      ? `<div class="gplaceholder img">${icon('image')}</div><img loading="lazy" decoding="async" src="${esc(u)}" alt="" />`
+      : `<div class="gplaceholder img">${icon('image')}</div>`;
+  } else if (kind === 'vid') {
+    if (c && c.thumb) {
+      hasThumb = true;
+      media = `<div class="gplaceholder vid">${icon('video')}</div><img loading="lazy" decoding="async" src="${esc(c.thumb)}" alt="" />`;
+    } else {
+      media = `<div class="gplaceholder vid">${icon('video')}</div>`;
+    }
+  } else {
+    const ico = kind === 'file' ? 'file' : kind;
+    media = `<div class="gplaceholder ${kind}">${icon(ico)}</div>`;
+  }
+  const need = kind === 'vid' && !hasThumb ? ' data-need-thumb="1"' : '';
+  const play = kind === 'vid' ? `<span class="gplay">▶</span>` : '';
+  const ext = (extOfFile(f) || '文件').toUpperCase();
+  return `<div class="gcard${isCur}" data-path="${esc(f.path)}" data-kind="${kind}"${need}>
+    <div class="gthumb${hasThumb ? ' has-thumb' : ''}">
+      <div class="gthumb-media">${media}</div>
+      ${play}
+      <input class="gcheck" type="checkbox" data-check="${esc(f.path)}"${checked} title="勾选" />
+      <div class="gops">
+        <button class="gop" data-op="open" title="打开">${icon('play')}</button>
+        <button class="gop" data-op="reveal" title="在资源管理器中显示">${icon('folder-open')}</button>
+        <button class="gop" data-op="strip" title="清空标签">${icon('trash')}</button>
+      </div>
+    </div>
+    <div class="gname" title="${esc(f.path)}">${highlight(f.name, highlightQuery())}</div>
+    <div class="gtags">${shown}${more}</div>
+    <div class="gmeta"><span>${esc(ext)}</span><span>${fmtSize(f.size)}</span></div>
+  </div>`;
+}
+
+/* 视频缩略图懒加载：只给滚进可视区的卡片抽帧，最多同时 2 个，避免一次拉起一堆 ffmpeg */
+let gridIO = null;
+let gridThumbQueue = [];
+let gridThumbBusy = 0;
+const GRID_THUMB_LIMIT = 2;
+const GRID_THUMB_TIMEOUT = 9000;
+
+function disconnectGridObserver() {
+  if (gridIO) { gridIO.disconnect(); gridIO = null; }
+}
+
+function observeGridThumbs(box) {
+  if (!box || !S.grid) return;
+  // 缩略图加载失败时移除 img，露出底下的占位图标
+  box.querySelectorAll('.gthumb-media img').forEach((img) => {
+    if (img.dataset.bound) return;
+    img.dataset.bound = '1';
+    img.addEventListener('error', () => img.remove(), { once: true });
+  });
+  const nodes = box.querySelectorAll('.gcard[data-need-thumb="1"]:not([data-thumb-obs])');
+  if (!nodes.length) return;
+  if (!('IntersectionObserver' in window)) {
+    [...nodes].slice(0, 12).forEach((el) => { el.dataset.thumbObs = '1'; requestGridThumb(el.dataset.path); });
+    return;
+  }
+  if (!gridIO || gridIO.__box !== box) {
+    disconnectGridObserver();
+    gridIO = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        const el = en.target;
+        gridIO && gridIO.unobserve(el);
+        el.dataset.thumbObs = '1';
+        requestGridThumb(el.dataset.path);
+      });
+    }, { root: box, rootMargin: '160px' });
+    gridIO.__box = box;
+  }
+  nodes.forEach((el) => { el.dataset.thumbObs = '1'; gridIO.observe(el); });
+}
+
+function requestGridThumb(path) {
+  if (!path) return;
+  const c = V(path);
+  if (c.thumb || c.thumbAsked || c.thumbQueued) return;
+  c.thumbQueued = true;
+  gridThumbQueue.push(path);
+  pumpGridThumbs();
+}
+
+function pumpGridThumbs() {
+  while (gridThumbBusy < GRID_THUMB_LIMIT && gridThumbQueue.length) {
+    const path = gridThumbQueue.shift();
+    const c = V(path);
+    c.thumbQueued = false;
+    if (c.thumb || c.thumbAsked) continue;
+    c.thumbAsked = true;
+    c.thumbInFlight = true;
+    gridThumbBusy++;
+    send({ cmd: 'video_thumb', path });
+    c.thumbTimer = setTimeout(() => {
+      if (!c.thumbInFlight) return;
+      c.thumbInFlight = false;
+      gridThumbBusy = Math.max(0, gridThumbBusy - 1);
+      pumpGridThumbs();
+    }, GRID_THUMB_TIMEOUT);
+  }
+}
+
+function signalGridThumbDone(path) {
+  const c = V(path);
+  if (c.thumbTimer) { clearTimeout(c.thumbTimer); c.thumbTimer = null; }
+  if (c.thumbInFlight) {
+    c.thumbInFlight = false;
+    gridThumbBusy = Math.max(0, gridThumbBusy - 1);
+  }
+  pumpGridThumbs();
+}
+
+function updateGridThumb(path, url) {
+  document.querySelectorAll('.gcard').forEach((el) => {
+    if (el.dataset.path !== path) return;
+    const thumb = el.querySelector('.gthumb');
+    if (!thumb) return;
+    thumb.classList.add('has-thumb');
+    const media = thumb.querySelector('.gthumb-media');
+    if (media) {
+      media.querySelectorAll('img').forEach((x) => x.remove());
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = '';
+      img.src = url;
+      img.addEventListener('error', () => img.remove(), { once: true });
+      media.appendChild(img);
+    }
+    el.removeAttribute('data-need-thumb');
+  });
+}
+
 /** 行内容没变时只同步「当前行 / 勾选」两个状态，避免整表 innerHTML 重建 */
 function patchRowStates(box, slice) {
   const rows = box.children;
   for (let i = 0; i < slice.length; i++) {
     const f = slice[i];
     const el = rows[i];
-    if (!el || !el.classList || !el.classList.contains('row')) continue;
+    if (!el || !el.classList || !(el.classList.contains('row') || el.classList.contains('gcard'))) continue;
     const cur = !!(S.current && S.current.path === f.path);
     if (el.classList.contains('current') !== cur) el.classList.toggle('current', cur);
     const cb = el.querySelector('input[data-check]');
@@ -172,6 +381,18 @@ function patchRowStates(box, slice) {
       if (cb.checked !== on) cb.checked = on;
     }
   }
+}
+
+/** 文件名高亮用：合并原始搜索词和当前结果内筛选词（排除 -词 这类否定词） */
+function highlightQuery() {
+  const parts = [];
+  if (S.query) parts.push(S.query);
+  if (S.localActive && S.localQuery) {
+    S.localQuery.split(/\s+/).forEach((w) => {
+      if (w && w[0] !== '-' && w[0] !== '!') parts.push(w);
+    });
+  }
+  return parts.join(' ');
 }
 
 /** 高亮命中：多词逐个匹配（大小写不敏感），Everything 语法字符当普通文本不参与高亮 */
@@ -321,14 +542,17 @@ function renderDetail() {
     closeView();
   }
 
-  $('detailEmpty').style.display = S.detailMode === 'none' ? '' : 'none';
-  $('detailMain').hidden = S.detailMode === 'none';
-  // 没选中文件时不占底部空间，把整块还给空态
-  $('histBlock').hidden = S.detailMode === 'none';
+  const none = S.detailMode === 'none';
+  $('detailEmpty').style.display = none ? '' : 'none';
+  $('detailMain').hidden = none;
+  // 没选中文件也保留历史标签区，方便直接查看 / 切换 / 改名标签
+  $('histBlock').hidden = false;
+  $('detailBody').classList.toggle('none', none);
   renderSwitches();
 
-  if (S.detailMode === 'none') {
+  if (none) {
     $('detailTitle').textContent = '文件详情';
+    renderDetailHistory();
     return;
   }
 
@@ -369,6 +593,11 @@ function renderDetail() {
       + `<span class="chip ghost" data-add-tag="__today__">日期</span>`;
   }
 
+  renderDetailHistory();
+  renderSwitches();
+}
+
+function renderDetailHistory() {
   const lettersSig = S.head || '*';
   if ($('letters').dataset.sig !== lettersSig) {
     $('letters').dataset.sig = lettersSig;
@@ -383,8 +612,6 @@ function renderDetail() {
       `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}" data-full="${esc(full || '')}">${esc(t)}<b>${n}</b></span>`).join('')
       || '<span class="cell-muted">暂无历史标签</span>';
   }
-
-  renderSwitches();
 }
 
 /** 三个配置开关与选中状态无关，空态也要显示真实状态 */
@@ -637,17 +864,15 @@ function playInline() {
   const c = V(f.path);
   box.dataset.mode = 'playing';
   box.dataset.path = f.path;
-  box.classList.add('playing');
+  // 直接钉死 class：避免残留 empty / image 等样式给预览块加上 padding，导致视频只占中间一小块
+  box.className = 'sm-pv video playing';
   box.title = '';
+  // 进度条单独放在画面下方：只保留一条可拖动的进度条，画面不再叠其它控件
   box.innerHTML = `<video class="pv-video" playsinline preload="auto"></video>`
     + `<div class="pv-center" hidden><i>▶</i></div>`
-    + `<div class="pv-ctl" hidden>`
-    + `<button class="pv-tog" title="播放/暂停">❚❚</button>`
-    + `<span class="pv-time">--:--</span>`
+    + `<div class="pv-ctl">`
     + `<div class="pv-track"><i class="pv-buf"></i><i class="pv-fill"></i><i class="pv-knob"></i>`
     + `<span class="pv-hint" hidden></span></div>`
-    + `<button class="pv-mute" title="静音 / 取消静音"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 6h2.2L7.5 3.6v8.8L4.7 10H2.5z" fill="currentColor"/><path class="pm-w1" d="M9.8 6.2a2.6 2.6 0 0 1 0 3.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path class="pm-w2" d="M11.6 4.6a4.7 4.7 0 0 1 0 6.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path class="pm-x" d="M9.7 6.3l3 3.4M12.7 6.3l-3 3.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>`
-    + `<input class="pv-vol" type="range" min="0" max="1" step="0.05" title="音量" />`
     + `</div>`
     + `<button class="pv-stop" title="停止，回到首帧">×</button>`;
   const v = box.querySelector('video');
@@ -657,10 +882,10 @@ function playInline() {
   bindCtl(box, v);
   const resumeSec = getVideoPos(f.path);
 
-  // 已经换过容器 / 整片转完过：成品能随意拖，交给原生控制条
+  // 已经换过容器 / 整片转完过：成品能随意拖，仍然用下方独立进度条，不叠原生控制条
   if (c.ready) {
     PL.live = false;
-    v.controls = true;
+    showProgress(box);
     v.src = c.ready;
     applyResume(v, f.path);
     const p0 = v.play();
@@ -701,12 +926,12 @@ function playInline() {
   v.addEventListener('loadedmetadata', () => {
     if (!v.videoWidth) fallback();
   });
-  // 画面出来之前不挂原生控制条，免得和底部的准备进度条叠在一起
+  // 画面出来之前先不显示进度条，免得和底部的准备进度条叠在一起
   v.addEventListener('loadeddata', () => {
     if (!v.videoWidth) { fallback(); return; }
     ok = true;
     if (PL && PL.live) return;
-    v.controls = true;
+    showProgress(box);
     hidePrep();
   });
   c.wd = setTimeout(() => { c.wd = null; if (!ok) fallback(); }, 2500);
@@ -775,9 +1000,9 @@ function bindCtl(box, v) {
       knob.style.left = pct + '%';
     }
     buf.style.width = bp + '%';
-    time.textContent = fmtDur(cur) + ' / ' + (dur > 0 ? fmtDur(dur) : '--:--');
+    if (time) time.textContent = fmtDur(cur) + ' / ' + (dur > 0 ? fmtDur(dur) : '--:--');
     center.hidden = !v.paused;
-    tog.textContent = v.paused ? '▶' : '❚❚';
+    if (tog) tog.textContent = v.paused ? '▶' : '❚❚';
   };
   ['timeupdate', 'progress', 'play', 'pause', 'ended', 'loadedmetadata'].forEach((ev) => {
     v.addEventListener(ev, PL.paint);
@@ -826,9 +1051,18 @@ function bindCtl(box, v) {
   });
 
   const toggle = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
-  center.onclick = toggle;
-  tog.onclick = (e) => { e.stopPropagation(); toggle(); };
+  if (center) center.onclick = toggle;
+  if (tog) tog.onclick = (e) => { e.stopPropagation(); toggle(); };
   v.addEventListener('click', toggle);
+}
+
+/* 直接可播 / 转码完成：禁用原生控制条，统一显示画面下方的独立进度条 */
+function showProgress(box) {
+  const v = box && box.querySelector('video');
+  const ctl = box && box.querySelector('.pv-ctl');
+  if (v) v.controls = false;
+  if (ctl) ctl.hidden = false;
+  if (PL && PL.paint) PL.paint();
 }
 
 /* 拖到某个位置：成品直接 seek；还在转的流让后端从该点重新起转 */
@@ -885,9 +1119,7 @@ function askPrepare(path, box, seek) {
     if (v && v.getAttribute('src') !== c.ready) {
       hidePrep();
       if (PL) PL.live = false;
-      v.controls = true;
-      const ctl = box.querySelector('.pv-ctl');
-      if (ctl) ctl.hidden = true;
+      showProgress(box);
       v.src = c.ready;
       try { v.load(); } catch (e) {}
       const p = v.play();
@@ -1128,7 +1360,24 @@ function renderSimple() {
     || '<span class="cell-muted">暂无历史标签</span>';
   // 文件名/标签换行会改变内容高度，mini 下跟着重贴窗口
   renderSimplePreview();
-  requestAnimationFrame(syncMiniHeight);
+  requestAnimationFrame(() => {
+    if (typeof refreshMiniLayout === 'function') refreshMiniLayout();
+    else syncMiniHeight();
+  });
+  if (document.body.classList.contains('float-on') && S.floatAnchorPending) {
+    scheduleFloatAnchor();
+  }
+  syncFloatBtn();
+}
+
+function syncFloatBtn() {
+  const b = $('smFloat');
+  if (!b) return;
+  const on = document.body.classList.contains('float-on');
+  b.classList.toggle('active', on);
+  b.title = on
+    ? '取消悬浮跟随：窗口固定在当前位置'
+    : '悬浮跟随：保留当前简洁 / mini 样式，选中新文件时在鼠标旁弹出';
 }
 
 let simpleAuto = { last: '', done: '' };
@@ -1173,12 +1422,12 @@ function renderSimplePreview(forceAuto) {
   box.hidden = false;
   box.onclick = null;
   if (!f || !f.preview) {
-    box.className = 'sm-pv empty';
+    box.className = 'sm-pv';
     box.innerHTML = `<div class="sm-pv-empty">${f ? '正在加载预览…' : '选中文件后在这里预览'}</div>`;
     return;
   }
   if (!f.preview.url || f.preview.kind === 'none') {
-    box.className = 'sm-pv empty';
+    box.className = 'sm-pv';
     box.innerHTML = `<div class="sm-pv-empty">这个文件没有内置预览</div>`;
     return;
   }

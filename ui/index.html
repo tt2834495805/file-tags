@@ -77,6 +77,13 @@
           <span class="ni-text">右键菜单</span>
           <span class="dot" id="ctxMenuDot"></span>
         </button>
+
+        <div class="group-title">显示</div>
+        <div class="font-ctrl" title="调整全程序字体大小（点击中间数字恢复 100%）">
+          <button class="font-btn" id="fontDec" title="缩小字体">A−</button>
+          <button class="font-val" id="fontVal" title="点击恢复默认 100%">100%</button>
+          <button class="font-btn" id="fontInc" title="放大字体">A+</button>
+        </div>
       </nav>
 
       <div class="side-card">
@@ -100,8 +107,10 @@
         <div class="searchbox" id="searchBox">
           <span class="sb-ico" data-ico="search"></span>
           <input id="searchInput" placeholder="搜索文件，Everything 语法，如 *.mp4 或 报告" />
+          <button class="sb-local" id="btnLocalFilter" type="button" title="在当前结果内二次筛选" hidden><span data-ico="funnel"></span><span class="sbl-text">结果内</span></button>
           <button class="sb-clear" id="btnClear" title="清空">×</button>
         </div>
+        <button class="icon-btn view-toggle" id="btnGrid" title="切换到缩略图视图"><span data-ico="grid"></span></button>
         <div class="tb-tools" id="tbTools">
           <button class="btn primary" id="btnSearch">
             <span data-ico="search"></span>搜索
@@ -269,6 +278,7 @@
       <div class="sm-acts">
         <button class="icon-btn" id="smPvToggle" title="显示 / 隐藏预览"><span data-ico="image"></span></button>
         <button class="icon-btn" id="smAuto" title="切换文件自动播放视频"><span data-ico="play"></span></button>
+        <button class="icon-btn" id="smFloat" title="悬浮跟随：保留当前简洁 / mini 样式，选中新文件时在鼠标旁弹出，再点取消"><span data-ico="float"></span></button>
         <button class="icon-btn" id="smMini" title="mini 模式：只留文件名、输入框和标签，窗口贴内容、整体半透明"><span data-ico="shrink"></span></button>
         <button class="icon-btn" id="smExit" title="退出简洁模式"><span data-ico="expand"></span></button>
       </div>
@@ -284,9 +294,9 @@
       </div>
       <div class="suggest" id="smSuggest" hidden></div>
     </div>
-    <div class="sec-title">固定标签 <a class="link" data-fixed-edit title="编辑固定标签">编辑</a></div>
+    <div class="sec-title fix-title">固定标签 <a class="link" data-fixed-edit title="编辑固定标签">编辑</a></div>
     <div class="chips" id="smFixed"></div>
-    <div class="sec-title">常用历史标签</div>
+    <div class="sec-title hist-title">常用历史标签</div>
     <div class="chips scroll tall" id="smHistory"></div>
   </div>
 

@@ -2,9 +2,12 @@
 
 const S = {
   view: 'files',
+  grid: false,          // 文件视图：缩略图网格 / 列表
   filter: 'all',
   files: [],
   query: '',
+  localQuery: '',       // 当前结果内二次筛选关键词（不重新请求 Everything）
+  localActive: false,   // 是否处于结果内二次筛选模式
   scope: '',           // 只搜一层时的基准目录
   current: null,        // 当前单选文件
   multi: new Set(),     // 复选的文件
@@ -39,6 +42,9 @@ const S = {
   ui: { detailW: 0, pvH: 0 }, // 可拖拽面板尺寸：详情面板宽度 / 预览高度（0 = 默认，存后端 store.json）
   vmem: { vol: 1, mute: false, pos: {} }, // 视频记忆：音量 / 静音 / 各文件上次播放位置（秒）
   miniH: 0,             // mini 形态下已上报的窗口高度，避免重复发
+  floatAnchorPending: false, // 悬浮跟随模式：新文件渲染完后量第一个历史标签位置
+  floatAnchorPath: '',  // 上次检测到的悬浮文件路径
+  _floatTimer: 0,
   backup: { dir: '', keep: 10, last: '' }, // 自动备份状态：目录 / 保留份数 / 最近一次时间戳
 };
 
@@ -73,7 +79,11 @@ const ICONS = {
   expand: '<path d="M6 2.5H3.5A1 1 0 0 0 2.5 3.5V6M10 13.5h2.5a1 1 0 0 0 1-1V10M13.5 6V3.5a1 1 0 0 0-1-1H10M2.5 10v2.5a1 1 0 0 0 1 1H6"/>',
   refresh: '<path d="M13 8a5 5 0 1 1-1.7-3.7"/><path d="M13.4 2.4v3h-3"/>',
   shrink: '<path d="M3.5 6L8 2.2 12.5 6M3.5 10L8 13.8 12.5 10"/>',
+  float: '<path d="M8 2a4 4 0 0 0 6 6 6 6 0 1 1-6-6z"/><path d="M12.1 1.9l.48 1.22 1.22.48-1.22.48-.48 1.22-.48-1.22-1.22-.48 1.22-.48z"/>',
   sort: '<path d="M5 6.5L3 4.5 1 6.5M3 4.5v7M11 9.5l2 2 2-2M13 11.5v-7"/>',
+  grid: '<rect x="2.2" y="2.2" width="5" height="5" rx="1.2"/><rect x="8.8" y="2.2" width="5" height="5" rx="1.2"/><rect x="2.2" y="8.8" width="5" height="5" rx="1.2"/><rect x="8.8" y="8.8" width="5" height="5" rx="1.2"/>',
+  list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="3" cy="4" r=".8" fill="currentColor"/><circle cx="3" cy="8" r=".8" fill="currentColor"/><circle cx="3" cy="12" r=".8" fill="currentColor"/>',
+  funnel: '<path d="M2.2 3h11.6l-4.4 5.3v4.4l-2.8 1.4V8.3z"/>',
 };
 
 function icon(name) { return `<svg viewBox="0 0 16 16">${ICONS[name] || ICONS.file}</svg>`; }

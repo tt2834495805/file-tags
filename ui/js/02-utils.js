@@ -13,6 +13,25 @@ function kindOf(path) {
   return 'file';
 }
 
+/* ---------------- 全程序字体缩放 ---------------- */
+function normalizedFontScale(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 100;
+  return Math.max(80, Math.min(150, Math.round(n / 5) * 5));
+}
+
+function applyFontScale(v) {
+  const pct = normalizedFontScale(v === undefined ? (S.settings && S.settings.fontScale) : v);
+  document.documentElement.style.setProperty('--fs', String(pct / 100));
+  const val = document.getElementById('fontVal');
+  if (val) val.textContent = pct + '%';
+  const dec = document.getElementById('fontDec');
+  const inc = document.getElementById('fontInc');
+  if (dec) dec.disabled = pct <= 80;
+  if (inc) inc.disabled = pct >= 150;
+  if (typeof refreshMiniLayout === 'function') refreshMiniLayout();
+}
+
 function fmtSize(bytes) {
   if (!bytes && bytes !== 0) return '-';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -63,8 +82,9 @@ function extOfFile(f) {
 function baseFiles() {
   const tagsKey = (S.filterTags || []).join('\u0001');
   const wordsKey = (S.searchWords || []).join('\u0001');
+  const localKey = S.localActive ? (S.localQuery || '') : '';
   const key = [
-    S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey,
+    S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey, localKey,
     S.settings && S.settings.withPath ? 1 : 0,
     S.files.length,
   ].join('|');
@@ -89,6 +109,23 @@ function baseFiles() {
   }
   if (S.filter === 'tagged') list = list.filter((f) => f.tags && f.tags.length);
   if (S.filter === 'untagged') list = list.filter((f) => !f.tags || !f.tags.length);
+  // 当前结果内二次筛选：纯前端过滤，不重新请求 Everything
+  if (S.localActive && S.localQuery) {
+    const terms = S.localQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length) {
+      list = list.filter((f) => {
+        const hay = (((S.settings && S.settings.withPath) ? f.path : f.name) || '')
+          + '\n' + (f.tags || []).join(' ');
+        const low = hay.toLowerCase();
+        return terms.every((t) => {
+          const neg = t[0] === '-' || t[0] === '!';
+          const w = neg ? t.slice(1) : t;
+          if (!w) return true;
+          return neg ? !low.includes(w) : low.includes(w);
+        });
+      });
+    }
+  }
   S._vfb = { key, list };
   return list;
 }
@@ -97,8 +134,9 @@ function baseFiles() {
 function visibleFiles() {
   const tagsKey = (S.filterTags || []).join('\u0001');
   const wordsKey = (S.searchWords || []).join('\u0001');
+  const localKey = S.localActive ? (S.localQuery || '') : '';
   const key = [
-    S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey,
+    S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey, localKey,
     S.sort.key, S.sort.dir, S.settings && S.settings.withPath ? 1 : 0,
     S.files.length, S.extFilter || '',
   ].join('|');

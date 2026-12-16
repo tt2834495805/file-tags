@@ -49,9 +49,12 @@ function filterHistory() {
 }
 
 /** 发给 Everything 的查询：标签部分用无空格的 | 连（空格 AND 在这台机器上不可用），
-    真正的 AND/OR 由 visibleFiles() 在客户端算 */
+    真正的 AND/OR 由 visibleFiles() 在客户端算。
+    注意：标签在文件名里是一个方括号组、空格分隔（如 `[标签A 标签B]`），
+    不能拿 `[标签A]` 去精确匹配，否则多标签文件会被全部漏掉；
+    这里只做普通关键词粗筛（可能顺带命中路径/文件名），最终由客户端按 f.tags 精确过滤。 */
 function effectiveQuery(base) {
-  const tags = S.filterTags.map((t) => `[${t}]`).join('|');
+  const tags = S.filterTags.join('|');
   if (!tags) return base;
   return base ? base + '|' + tags : tags;
 }
@@ -65,14 +68,70 @@ function splitQueryWords(raw) {
 }
 
 let searchTimer = null;
+let localFilterTimer = null;
 let searchComposing = false;
 
 function cancelSearchTimer() {
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
 }
 
+function cancelLocalFilterTimer() {
+  if (localFilterTimer) { clearTimeout(localFilterTimer); localFilterTimer = null; }
+}
+
+/** 清掉结果内二次筛选状态；restoreInput=true 时把搜索框恢复成原始 Everything 关键词 */
+function resetLocalFilter(restoreInput) {
+  cancelLocalFilterTimer();
+  const had = S.localActive || !!S.localQuery;
+  S.localActive = false;
+  S.localQuery = '';
+  if (restoreInput) {
+    const inp = $('searchInput');
+    if (inp) inp.value = S.query || '';
+  }
+  return had;
+}
+
+function enterLocalFilter() {
+  if (!S.files.length) {
+    toast('先完成一次搜索，再在当前结果内筛选', 'info');
+    return;
+  }
+  cancelSearchTimer();
+  cancelLocalFilterTimer();
+  toggleSearchHist(false);
+  S.localActive = true;
+  S.localQuery = '';
+  const inp = $('searchInput');
+  if (inp) {
+    inp.value = '';
+    inp.focus();
+  }
+  syncLocalFilterUI();
+  render();
+}
+
+function exitLocalFilter(restoreInput) {
+  resetLocalFilter(restoreInput !== false);
+  syncLocalFilterUI();
+  render();
+}
+
+/** 结果内筛选：纯前端过滤，停顿一下合并连续输入，避免大列表频繁重建 */
+function scheduleLocalFilter() {
+  cancelLocalFilterTimer();
+  localFilterTimer = setTimeout(() => {
+    localFilterTimer = null;
+    const inp = $('searchInput');
+    if (inp && S.localActive) S.localQuery = inp.value.trim();
+    S.page = 1;
+    render();
+  }, 120);
+}
+
 /** 即时搜索：停顿一小会儿没继续敲就自动搜；中文输入法组词期间不触发 */
 function scheduleSearch() {
+  if (S.localActive) return;
   cancelSearchTimer();
   searchTimer = setTimeout(() => {
     searchTimer = null;
@@ -85,6 +144,8 @@ function scheduleSearch() {
 /** commit=true 表示用户明确提交（回车 / 点搜索 / 点历史），才把关键词记进搜索历史 */
 function doSearch(commit) {
   cancelSearchTimer();
+  if (S.localActive) resetLocalFilter(true);
+  else { cancelLocalFilterTimer(); S.localQuery = ''; }
   const raw = $('searchInput').value.trim();
   const words = splitQueryWords(raw);
   S.searchWords = words || [];
@@ -222,6 +283,13 @@ function wireEvents() {
   });
 
   $('btnArchive').onclick = () => toggleArchivePop();
+  $('btnGrid') && ($('btnGrid').onclick = () => {
+    S.grid = !S.grid;
+    const box = $('rows');
+    if (box) box.dataset.sig = '';
+    send({ cmd: 'toggle', key: 'gridView', value: S.grid });
+    render();
+  });
   // 点面板外 / 按 Esc 关掉收藏路径面板
   document.addEventListener('click', (e) => {
     const box = $('archivePop');
@@ -231,26 +299,81 @@ function wireEvents() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleArchivePop(false); });
 
-  $('btnSearch').onclick = () => { cancelSearchTimer(); toggleSearchHist(false); doSearch(true); };
+  $('btnSearch').onclick = () => {
+    if (S.localActive) { exitLocalFilter(true); $('searchInput').focus(); return; }
+    cancelSearchTimer(); toggleSearchHist(false); doSearch(true);
+  };
+  $('btnLocalFilter') && ($('btnLocalFilter').onclick = () => {
+    if (S.localActive) exitLocalFilter(true);
+    else enterLocalFilter();
+  });
   $('btnClear').onclick = () => {
     cancelSearchTimer();
+    if (S.localActive) {
+      if ($('searchInput').value) {
+        cancelLocalFilterTimer();
+        $('searchInput').value = '';
+        S.localQuery = '';
+        S.page = 1;
+        render();
+      } else {
+        exitLocalFilter(true);
+      }
+      return;
+    }
     $('searchInput').value = '';
     S.current = null;
     S.multi.clear();
     toggleSearchHist(false);
     doSearch(true);
   };
-  $('btnRescan').onclick = () => doSearch(true);
+  $('btnRescan').onclick = () => {
+    if (S.localActive) exitLocalFilter(true);
+    doSearch(true);
+  };
   $('searchInput').addEventListener('keydown', (e) => {
+    if (S.localActive) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        exitLocalFilter(true);
+        $('searchInput').blur();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        cancelLocalFilterTimer();
+        S.localQuery = $('searchInput').value.trim();
+        S.page = 1;
+        render();
+        $('searchInput').blur();
+        return;
+      }
+      return;
+    }
     if (e.key === 'Enter') { cancelSearchTimer(); toggleSearchHist(false); doSearch(true); }
   });
-  $('searchInput').addEventListener('compositionstart', () => { searchComposing = true; cancelSearchTimer(); });
-  $('searchInput').addEventListener('compositionend', () => { searchComposing = false; scheduleSearch(); });
+  $('searchInput').addEventListener('compositionstart', () => {
+    searchComposing = true;
+    cancelSearchTimer();
+    cancelLocalFilterTimer();
+  });
+  $('searchInput').addEventListener('compositionend', () => {
+    searchComposing = false;
+    if (S.localActive) scheduleLocalFilter();
+    else scheduleSearch();
+  });
   // 搜索历史：聚焦时展示最近搜索词；输入时即时搜索 + 同步过滤历史
   $('searchInput').addEventListener('focus', () => {
+    if (S.localActive) { toggleSearchHist(false); return; }
     if ((S.searchHistory || []).length) toggleSearchHist(true);
   });
   $('searchInput').addEventListener('input', () => {
+    if (S.localActive) {
+      S.localQuery = $('searchInput').value.trim();
+      if (!searchComposing) scheduleLocalFilter();
+      return;
+    }
     if (!$('searchHistPop').hidden) renderSearchHist();
     else if ((S.searchHistory || []).length) toggleSearchHist(true);
     if (!searchComposing) scheduleSearch();
@@ -271,7 +394,7 @@ function wireEvents() {
   $('rows').addEventListener('click', (e) => {
     if (onCheckClick(e)) return;
     const op = e.target.closest('[data-op]');
-    const row = e.target.closest('.row');
+    const row = e.target.closest('.row, .gcard');
     if (!row) return;
     const path = row.dataset.path;
     if (op) {
@@ -388,6 +511,7 @@ function wireEvents() {
     // 搜索历史：点一条重搜，点「清空」清掉记录
     const hist = e.target.closest('[data-hist]');
     if (hist) {
+      resetLocalFilter(false);
       $('searchInput').value = hist.dataset.hist;
       toggleSearchHist(false);
       doSearch();
@@ -477,6 +601,7 @@ function wireEvents() {
     const dir = aSearch ? aSearch.dataset.archiveSearch : (aRow ? aRow.dataset.archiveRow : '');
     if (dir) {
       S.view = 'files';
+      resetLocalFilter(false);
       // 尾斜杠用目录前缀匹配（带引号反而匹配不到，实测 es 里 "D:\dir" 是 0 条）
       $('searchInput').value = dir.replace(/[\\/]+$/, '') + '\\';
       toggleArchivePop(false);
@@ -498,6 +623,16 @@ function wireEvents() {
   $('fixedModal').addEventListener('click', (e) => { if (e.target.id === 'fixedModal') closeFixedModal(); });
   $('btnWatch').onclick = () => send({ cmd: 'watch', on: !S.watching });
   $('btnSimple').onclick = () => send({ cmd: 'simple', on: true });
+  const setFontScale = (pct) => {
+    const next = normalizedFontScale(pct);
+    if (next === normalizedFontScale(S.settings.fontScale)) return;
+    S.settings.fontScale = next;
+    applyFontScale(next);
+    send({ cmd: 'set', key: 'fontScale', value: next });
+  };
+  $('fontDec').onclick = () => setFontScale(normalizedFontScale(S.settings.fontScale) - 5);
+  $('fontInc').onclick = () => setFontScale(normalizedFontScale(S.settings.fontScale) + 5);
+  $('fontVal').onclick = () => setFontScale(100);
   $('smExit').onclick = () => send({ cmd: 'simple', on: false });
   $('smPvToggle').onclick = () => {
     const on = !(S.settings.simplePreview !== false);
@@ -516,6 +651,9 @@ function wireEvents() {
     S.settings.simpleMini = on;
     applyMini(on);
     send({ cmd: 'simple_mini', on });
+  };
+  $('smFloat').onclick = () => {
+    send({ cmd: 'float', on: !document.body.classList.contains('float-on') });
   };
   document.querySelectorAll('.opt-item').forEach((b) => {
     b.onclick = () => {
@@ -636,7 +774,7 @@ function setCurrentFile(f) {
     if (page !== S.page) S.page = page;
   }
   render();
-  const el = document.querySelector(`.row[data-path="${CSS.escape(f.path)}"]`);
+  const el = document.querySelector(`.row[data-path="${CSS.escape(f.path)}"], .gcard[data-path="${CSS.escape(f.path)}"]`);
   if (el) el.scrollIntoView({ block: 'nearest' });
 }
 
@@ -660,7 +798,7 @@ function moveRow(delta) {
   const page = Math.floor(idx / S.size) + 1;
   if (page !== S.page) S.page = page;
   render();
-  const el = document.querySelector(`.row[data-path="${CSS.escape(next.path)}"]`);
+  const el = document.querySelector(`.row[data-path="${CSS.escape(next.path)}"], .gcard[data-path="${CSS.escape(next.path)}"]`);
   if (el) el.scrollIntoView({ block: 'nearest' });
 }
 
@@ -671,7 +809,7 @@ function toggleCurrentCheck() {
   if (S.multi.has(p)) S.multi.delete(p);
   else S.multi.add(p);
   render();
-  const el = document.querySelector(`.row[data-path="${CSS.escape(p)}"]`);
+  const el = document.querySelector(`.row[data-path="${CSS.escape(p)}"], .gcard[data-path="${CSS.escape(p)}"]`);
   if (el) el.scrollIntoView({ block: 'nearest' });
 }
 
@@ -690,7 +828,7 @@ function wireTable() {
   $('rows').addEventListener('click', (e) => {
     if (onCheckClick(e)) return;
     const op = e.target.closest('[data-op]');
-    const row = e.target.closest('.row');
+    const row = e.target.closest('.row, .gcard');
     if (!row) return;
     const path = row.dataset.path;
     if (op) {

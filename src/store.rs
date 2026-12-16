@@ -26,7 +26,11 @@ pub struct Store {
     pub open_preview: bool,
     pub with_path: bool,
     pub one_layer: bool,
+    /// 文件列表是否使用缩略图网格视图（false = 普通列表）
+    pub grid_mode: bool,
     pub simple_mode: bool,
+    /// 悬浮跟随模式：主界面隐藏，资源管理器 / Arke 选中文件时在鼠标旁弹出简洁窗口，失焦即隐藏
+    pub float_mode: bool,
     /// 简洁模式里的 mini 形态（只留文件名、输入框、固定标签、两排历史标签，窗口贴内容高度、整体半透明）
     pub simple_mini: bool,
     /// 简洁模式（非 mini）是否展开预览区
@@ -41,6 +45,8 @@ pub struct Store {
     pub ui_detail_w: u32,
     /// 界面偏好：预览高度（px，0 = 默认）
     pub ui_pv_h: u32,
+    /// 界面偏好：全程序字体缩放（百分比，默认 100，范围 80~150）
+    pub font_scale: u32,
     /// 视频音量 / 静音（None = 还没调过）
     pub video_vol: Option<f32>,
     pub video_mute: Option<bool>,
@@ -79,7 +85,9 @@ impl Default for Store {
             open_preview: yes(),
             with_path: yes(),
             one_layer: false,
+            grid_mode: false,
             simple_mode: false,
+            float_mode: false,
             simple_mini: false,
             simple_preview: true,
             simple_autoplay: true,
@@ -87,6 +95,7 @@ impl Default for Store {
             search_history: Vec::new(),
             ui_detail_w: 0,
             ui_pv_h: 0,
+            font_scale: 100,
             video_vol: None,
             video_mute: None,
             video_pos: BTreeMap::new(),

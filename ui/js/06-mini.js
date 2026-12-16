@@ -7,6 +7,7 @@ function applyMini(on, restoreHeight = true) {
   // html 那层底色也得一起摘掉，否则页面永远不透
   document.documentElement.classList.toggle('simple-mini', on);
   if (typeof renderSimplePreview === 'function') renderSimplePreview();
+  fitMiniHistoryRows();
   if (on) {
     S.miniH = 0;                 // 每次都重新量：窗口可能刚被还原过，高度不可信
     requestAnimationFrame(syncMiniHeight);
@@ -18,6 +19,38 @@ function applyMini(on, restoreHeight = true) {
       S.miniH = 0;
       send({ cmd: 'simple_height', height: SIMPLE_HEIGHT });
     }
+  }
+}
+
+/* mini 形态固定露出两整行历史标签：按当前字体下真实的标签高度算两行高度，
+   字体调大时标签区跟着变高，不会被原来的固定 54px 裁成一行半。 */
+function fitMiniHistoryRows() {
+  const el = $('smHistory');
+  if (!el) return;
+  if (!document.body.classList.contains('simple-mini')) {
+    el.style.height = '';
+    el.style.maxHeight = '';
+    return;
+  }
+  const chip = el.querySelector('.chip');
+  if (!chip) {
+    el.style.height = '';
+    el.style.maxHeight = '';
+    return;
+  }
+  const chipH = chip.getBoundingClientRect().height;
+  const cs = getComputedStyle(el);
+  const gap = parseFloat(cs.rowGap) || parseFloat(cs.gap) || 0;
+  // +1px 抵掉亚像素取整，保证第二行不会被切掉半个像素
+  const h = Math.ceil(chipH * 2 + gap + 1);
+  el.style.height = h + 'px';
+  el.style.maxHeight = h + 'px';
+}
+
+function refreshMiniLayout() {
+  fitMiniHistoryRows();
+  if (document.body.classList.contains('simple-mini') && typeof syncMiniHeight === 'function') {
+    requestAnimationFrame(syncMiniHeight);
   }
 }
 
