@@ -34,7 +34,8 @@ function onCheckClick(e) {
   return true;
 }
 
-/* 打字时按当前这一段筛历史标签：支持汉字片段和拼音首字母（sb → 社保） */
+/* 打字时按当前这一段筛历史标签：标签片段 / 拼音首字母 / 全拼（sb、shebao 都能命中「社保」），
+   匹配规则与输入框补全下拉共用 tagMatchRank */
 function filterHistory() {
   const active = document.activeElement;
   let token = '';
@@ -42,10 +43,8 @@ function filterHistory() {
     token = active.value.split(/[\s,，、]+/).pop().trim().toLowerCase();
   }
   document.querySelectorAll('#historyTags .chip, #smHistory .chip').forEach((c) => {
-    if (!token) { c.classList.remove('hide'); return; }
-    const t = (c.dataset.tag || '').toLowerCase();
-    const py = (c.dataset.py || '').toLowerCase();
-    c.classList.toggle('hide', !(t.includes(token) || py.startsWith(token)));
+    const hit = !token || tagMatchRank(c.dataset.tag || '', c.dataset.py || '', c.dataset.full || '', token) >= 0;
+    c.classList.toggle('hide', !hit);
   });
 }
 

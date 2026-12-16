@@ -357,8 +357,8 @@ function renderDetail() {
   const histSig = (S.tagsRev || 0) + '|' + (S.head || '*') + '|' + (S.tags || []).length;
   if ($('historyTags').dataset.sig !== histSig) {
     $('historyTags').dataset.sig = histSig;
-    $('historyTags').innerHTML = S.tags.map(([t, n, py]) =>
-      `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}">${esc(t)}<b>${n}</b></span>`).join('')
+    $('historyTags').innerHTML = S.tags.map(([t, n, py, full]) =>
+      `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}" data-full="${esc(full || '')}">${esc(t)}<b>${n}</b></span>`).join('')
       || '<span class="cell-muted">暂无历史标签</span>';
   }
 
@@ -967,8 +967,8 @@ function renderSimple() {
     `<span class="chip">${esc(t)}<button class="x" data-del-tag="${esc(t)}">×</button></span>`).join('') : '';
   $('smFixed').innerHTML = S.fixedTags.map((t) => `<span class="chip ghost" data-add-tag="${esc(t)}">${esc(t)}</span>`).join('')
     + `<span class="chip ghost" data-add-tag="__today__">日期</span>`;
-  $('smHistory').innerHTML = S.tags.slice(0, 40).map(([t, n, py]) =>
-    `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}">${esc(t)}<b>${n}</b></span>`).join('')
+  $('smHistory').innerHTML = S.tags.slice(0, 40).map(([t, n, py, full]) =>
+    `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}" data-full="${esc(full || '')}">${esc(t)}<b>${n}</b></span>`).join('')
     || '<span class="cell-muted">暂无历史标签</span>';
   // 文件名/标签换行会改变内容高度，mini 下跟着重贴窗口
   requestAnimationFrame(syncMiniHeight);
@@ -1040,20 +1040,29 @@ function currentToken() {
   return (parts[parts.length - 1] || '').trim();
 }
 
-/** 前缀 → 拼音首字母 → 包含，三档排序，同档按使用次数 */
+/** 标签匹配统一规则（历史标签过滤与输入补全共用）：
+    0 标签前缀 > 1 首字母前缀 > 2 全拼前缀 > 3 标签包含 > 4 全拼包含，-1 不匹配 */
+function tagMatchRank(tag, py, full, q) {
+  if (!q) return -1;
+  const lt = (tag || '').toLowerCase();
+  const lp = (py || '').toLowerCase();
+  const lf = (full || '').toLowerCase();
+  if (lt.startsWith(q)) return 0;
+  if (lp.startsWith(q)) return 1;
+  if (lf.startsWith(q)) return 2;
+  if (lt.includes(q)) return 3;
+  if (lf.includes(q)) return 4;
+  return -1;
+}
+
 function suggestFor(token) {
   const q = token.toLowerCase();
   if (!q) return [];
   const out = [];
-  for (const [t, n, py] of S.tags) {
-    const lt = (t || '').toLowerCase();
-    const lp = (py || '').toLowerCase();
-    let rank = -1;
-    if (lt.startsWith(q)) rank = 0;
-    else if (lp.startsWith(q)) rank = 1;
-    else if (lt.includes(q)) rank = 2;
+  for (const [t, n, py, full] of S.tags) {
+    const rank = tagMatchRank(t, py, full, q);
     if (rank < 0) continue;
-    out.push({ t, n, py, rank });
+    out.push({ t, n, py, full, rank });
   }
   out.sort((a, b) => a.rank - b.rank || b.n - a.n);
   return out.slice(0, 8);

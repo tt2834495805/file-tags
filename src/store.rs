@@ -97,6 +97,18 @@ impl Default for Store {
 }
 
 pub fn data_dir() -> PathBuf {
+    // 便携模式：exe 同级放一个 portable.txt（或 portable 文件 / 目录）就把存档放到 exe 旁边的 data\；
+    // 整个文件夹拷走即可带走配置与标签。
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("portable.txt").exists() || dir.join("portable").exists() {
+                let d = dir.join("data");
+                if fs::create_dir_all(&d).is_ok() {
+                    return d;
+                }
+            }
+        }
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let dir = Path::new(&appdata).join("file-tags");
         if fs::create_dir_all(&dir).is_ok() {

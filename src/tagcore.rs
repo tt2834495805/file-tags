@@ -181,9 +181,31 @@ pub fn initials(tag: &str) -> String {
     out
 }
 
+/// 标签的全拼串：汉字取完整拼音（无声调），ASCII 字母数字原样小写（`社保` → `shebao`）
+pub fn full_pinyin(tag: &str) -> String {
+    use pinyin::ToPinyin;
+    let mut out = String::new();
+    for c in tag.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if let Some(p) = c.to_pinyin() {
+            out.push_str(p.plain());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_pinyin_of_cjk() {
+        assert_eq!(full_pinyin("社保"), "shebao");
+        assert_eq!(full_pinyin("设计稿"), "shejigao");
+        assert_eq!(full_pinyin("PDF 文档"), "pdfwendang");
+        assert_eq!(full_pinyin(""), "");
+    }
 
     fn tags(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

@@ -857,7 +857,9 @@ pub(crate) fn history_json(st: &store::Store) -> Value {
         // 第三个元素是拼音首字母：前端打字时用它命中「sb → 社保」
         .map(|(tag, n)| {
             let py = tagcore::initials(&tag);
-            json!([tag, n, py])
+            // 第 4 个元素是全拼：前端输入 shebao 也能命中「社保」
+            let full = tagcore::full_pinyin(&tag);
+            json!([tag, n, py, full])
         })
         .collect();
     json!(list)
