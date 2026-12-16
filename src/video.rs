@@ -460,6 +460,48 @@ pub fn done_path(out: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// 选一个能用的 H.264 编码器：优先显卡硬编（nvenc / qsv），不可用再回退 libx264。
+/// 只探测一次，结果进程内缓存。
+pub fn h264_encoder(ff: &Path) -> &'static str {
+    use std::sync::OnceLock;
+    static ENC: OnceLock<&'static str> = OnceLock::new();
+    *ENC.get_or_init(|| {
+        for enc in ["h264_nvenc", "h264_qsv"] {
+            let mut cmd = Command::new(ff);
+            cmd.arg("-hide_banner").arg("-loglevel").arg("error");
+            cmd.arg("-f").arg("lavfi").arg("-i").arg("color=c=black:s=256x144:d=0.2:r=30");
+            add_encoder_args(&mut cmd, enc);
+            cmd.arg("-f").arg("null").arg("-");
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            hide_console(&mut cmd);
+            if cmd.status().map(|s| s.success()).unwrap_or(false) {
+                return enc;
+            }
+        }
+        "libx264"
+    })
+}
+
+/// 按编码器补上对应的质量/延迟参数（硬编不一定支持 libx264 的 crf/sc_threshold）
+fn add_encoder_args(cmd: &mut Command, enc: &str) {
+    cmd.arg("-c:v").arg(enc);
+    match enc {
+        "h264_nvenc" => {
+            cmd.args(["-preset", "p1", "-tune", "ll", "-rc", "vbr", "-cq", "24", "-b:v", "0"]);
+            cmd.args(["-g", "30"]);
+        }
+        "h264_qsv" => {
+            cmd.args(["-preset", "veryfast", "-global_quality", "24"]);
+            cmd.args(["-g", "30"]);
+        }
+        _ => {
+            cmd.args(["-preset", "veryfast", "-crf", "24"]);
+            // 关键帧调密，分片才不会几秒才出一个（否则首屏要等十几秒）
+            cmd.args(["-g", "30", "-keyint_min", "30", "-sc_threshold", "0"]);
+        }
+    }
+}
+
 /// 起一个"边转边写"的 ffmpeg：输出 fMP4（空 moov + 关键帧分片），
 /// 转出第一片就能播。返回的 child 由调用方负责等待，stdout 里是进度。
 /// `ss` > 0 时从该秒数起转（输入侧 seek，快但落在关键帧上）。
@@ -481,14 +523,8 @@ pub fn spawn_live(
         cmd.arg("-ss").arg(format!("{ss:.3}"));
     }
     cmd.arg("-i").arg(file);
-    cmd.arg("-c:v").arg("libx264");
-    cmd.arg("-preset").arg("veryfast");
-    cmd.arg("-crf").arg("24");
+    add_encoder_args(&mut cmd, h264_encoder(ff));
     cmd.arg("-pix_fmt").arg("yuv420p");
-    // 关键帧调密，分片才不会几秒才出一个（否则首屏要等十几秒）
-    cmd.arg("-g").arg("30");
-    cmd.arg("-keyint_min").arg("30");
-    cmd.arg("-sc_threshold").arg("0");
     // 预览窗只有一百多像素高，720 足够看清，也不至于转不动（1080p 待 720 约 3x 实时）
     if info.height > 720 {
         cmd.arg("-vf").arg("scale=-2:720");

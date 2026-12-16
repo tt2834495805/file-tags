@@ -610,15 +610,27 @@ function playInline() {
   v.src = f.preview.url;
   applyResume(v, f.path);
   let ok = false;
+  // 有些 HEVC 之类的文件浏览器能解出音轨、但画面是空的（videoWidth 一直是 0），
+  // 不能只等 loadeddata/error 判断，否则会一直只有声音不触发 ffmpeg 兜底
+  const fallback = () => {
+    if (ok) return;
+    if (c.wd) { clearTimeout(c.wd); c.wd = null; }
+    try { v.pause(); } catch (e) {}
+    askPrepare(f.path, box, 0);
+  };
+  v.addEventListener('loadedmetadata', () => {
+    if (!v.videoWidth) fallback();
+  });
   // 画面出来之前不挂原生控制条，免得和底部的准备进度条叠在一起
   v.addEventListener('loadeddata', () => {
+    if (!v.videoWidth) { fallback(); return; }
     ok = true;
     if (PL && PL.live) return;
     v.controls = true;
     hidePrep();
   });
-  c.wd = setTimeout(() => { c.wd = null; if (!ok) askPrepare(f.path, box, 0); }, 2500);
-  v.onerror = () => { if (!ok) askPrepare(f.path, box, 0); };
+  c.wd = setTimeout(() => { c.wd = null; if (!ok) fallback(); }, 2500);
+  v.onerror = fallback;
   const p = v.play();
   if (p && p.catch) p.catch(() => {});
 }
