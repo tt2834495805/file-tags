@@ -99,17 +99,17 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 }
 .nav > .group-title:first-child { padding-top: 6px; }
 
-/* 侧栏顶部的 文件筛选：竖排菜单样式，计数靠右 */
-.seg-nav {
-  display: flex; flex-direction: column; gap: 2px; width: 100%;
-  background: transparent; border: 0; border-radius: 0; padding: 0; margin: 2px 0 4px;
+/* 侧栏顶部的胶囊筛选滑块：横向三档，按钮均分宽度 */
+.seg-top {
+  width: 100%; margin: 2px 0 6px; padding: 3px;
 }
-.seg-nav .seg-item {
-  width: 100%; height: 34px; padding: 0 9px; justify-content: flex-start;
-  border-radius: 9px; font-size: 13px; color: var(--text-2);
+.seg-top .seg-item {
+  flex: 1 1 0; justify-content: center; padding: 0 5px;
+  height: 28px; font-size: 12px; gap: 5px;
+  transition: background .12s, color .12s;
 }
-.seg-nav .seg-item b { margin-left: auto; font-size: 11.5px; }
-.seg-nav .seg-item .dot { flex: 0 0 auto; }
+.seg-top .seg-item b { display: none; }
+.seg-top .seg-item .dot { flex: 0 0 auto; }
 .nav-item {
   display: flex; align-items: center; gap: 9px;
   height: 34px; padding: 0 9px;
