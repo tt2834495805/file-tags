@@ -324,7 +324,7 @@ function renderDetail() {
     // 换文件时若正在内嵌播放，先停下再重建预览
     if ($('preview').dataset.mode === 'playing' && $('preview').dataset.path !== file.path) stopInline();
     $('nameInput').value = file.name;
-    if (S.settings.openPreview && file.preview) renderPreview(file.preview);
+    if (S.settings.openPreview) renderPreview(file.preview || null);
     else { $('preview').className = 'preview'; $('previewWrap').classList.remove('has-pv'); }
   }
 
@@ -384,7 +384,14 @@ function renderPreview(pv) {
   const box = $('preview');
   // 正在内嵌播放时不重建，否则一打标签视频就断了
   if (box.dataset.mode === 'playing') return;
-  if (!pv || !pv.url) { setPreviewShown(box, false); return; }
+  if (!pv) {
+    // 预览开着就保持占位，不因切到不可预览 / 尚未取回的文件而塌陷抖动
+    setPreviewShown(box, true, '');
+    box.title = '';
+    box.innerHTML = `<div class="pv-note">正在加载预览…</div>`;
+    return;
+  }
+  if (!pv.url) { setPreviewShown(box, true, ''); box.title = ''; box.innerHTML = `<div class="pv-note">这个文件没有内置预览</div>`; return; }
   if (pv.kind === 'image') {
     setPreviewShown(box, true, 'image');
     box.title = '点击放大查看';
@@ -408,8 +415,10 @@ function renderPreview(pv) {
     box.title = '点击放大查看';
     renderTextPreview(box, (S.current && S.current.path) || '', pv);
   } else {
-    // 其它类型不占位，避免把标签区往下挤
-    setPreviewShown(box, false);
+    // 不可预览的类型也用同高占位，切换文件时详情区不跳动
+    setPreviewShown(box, true, '');
+    box.title = '';
+    box.innerHTML = `<div class="pv-note">这个文件没有内置预览</div>`;
   }
 }
 
@@ -527,11 +536,16 @@ function watchFrame(box, path) {
   setTimeout(fallback, 2000);
 }
 
+/* 当前可见的预览块：普通模式用 #preview，简洁模式用 #smPreview */
+function pvBox() {
+  return document.body.classList.contains('simple-on') ? $('smPreview') : $('preview');
+}
+
 /* 视频：就在预览块里播，尺寸跟着卡片走，不遮挡下面的标签 */
 function playInline() {
   const f = S.current;
   if (!f || !f.preview || !f.preview.url || f.preview.kind !== 'video') return;
-  const box = $('preview');
+  const box = pvBox();
   const c = V(f.path);
   box.dataset.mode = 'playing';
   box.dataset.path = f.path;
@@ -689,7 +703,7 @@ function bindCtl(box, v) {
 /* 拖到某个位置：成品直接 seek；还在转的流让后端从该点重新起转 */
 function jumpTo(sec) {
   const f = S.current;
-  const box = $('preview');
+  const box = pvBox();
   if (!PL || !f) return;
   const v = box.querySelector('video');
   const dur = PL.dur || (v && isFinite(v.duration) ? v.duration : 0) || 0;
@@ -803,7 +817,7 @@ function showLive(box, text, pct) {
 }
 
 function showPrepErr(text) {
-  const box = $('preview');
+  const box = pvBox();
   if (!box || box.dataset.mode !== 'playing') { toast(text, 'error'); return; }
   const el = prepLayer(box);
   el.classList.add('err');
@@ -812,12 +826,13 @@ function showPrepErr(text) {
 }
 
 function hidePrep() {
-  const el = $('preview').querySelector('.pv-prep');
+  const el = pvBox().querySelector('.pv-prep');
   if (el) el.remove();
 }
 
 function stopInline() {
-  const box = $('preview');
+  const box = pvBox();
+  const stoppedPath = box.dataset.path || '';
   const c = S.current ? V(S.current.path) : null;
   if (c && c.wd) { clearTimeout(c.wd); c.wd = null; }
   box.dataset.mode = '';
@@ -831,7 +846,11 @@ function stopInline() {
     try { v.load(); } catch (e) {}
   }
   PL = null;
-  if (S.current && S.current.preview) renderPreview(S.current.preview);
+  if (document.body.classList.contains('simple-on')) {
+    // 手动停止 / 离开当前文件后，别在同一文件上自动重播；切到别的文件仍会正常自动播
+    simpleAutoPath = stoppedPath;
+    renderSimplePreview();
+  } else if (S.current && S.current.preview) renderPreview(S.current.preview);
   else setPreviewShown(box, false);
 }
 
@@ -971,7 +990,100 @@ function renderSimple() {
     `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}" data-full="${esc(full || '')}">${esc(t)}<b>${n}</b></span>`).join('')
     || '<span class="cell-muted">暂无历史标签</span>';
   // 文件名/标签换行会改变内容高度，mini 下跟着重贴窗口
+  renderSimplePreview();
   requestAnimationFrame(syncMiniHeight);
+}
+
+let simpleAutoPath = '';
+
+/** 简洁模式（非 mini）的预览区：图片 / 文本直接看，视频点一下就在卡片里播 */
+function renderSimplePreview(forceAuto) {
+  if (forceAuto) simpleAutoPath = '';
+  const box = $('smPreview');
+  if (!box) return;
+  const toggle = $('smPvToggle');
+  const want = S.settings.simplePreview !== false;
+  if (toggle) toggle.classList.toggle('off', !want);
+  const auto = S.settings.simpleAutoplay !== false;
+  const autoBtn = $('smAuto');
+  if (autoBtn) {
+    autoBtn.classList.toggle('off', !auto);
+    autoBtn.title = '切换文件自动播放：' + (auto ? '开' : '关');
+  }
+  const inMini = document.body.classList.contains('simple-mini');
+  if (!want || inMini || !document.body.classList.contains('simple-on')) {
+    if (box.dataset.mode === 'playing') stopInline();
+    box.hidden = true;
+    box.innerHTML = '';
+    box.dataset.mode = '';
+    delete box.dataset.path;
+    return;
+  }
+  const f = S.current;
+  // 正在播当前文件：打标签触发的重绘不打断播放
+  if (box.dataset.mode === 'playing') {
+    if (f && box.dataset.path === f.path) return;
+    // 打标签会改名（[标签]xxx）：同一个文件继续播，别打断
+    const strip = (p) => p.replace(/[^\\/]*$/, (m) => m.replace(/^(?:\[[^\]]*\])+/, ''));
+    if (f && f.preview && f.preview.kind === 'video' && box.dataset.path && strip(box.dataset.path) === strip(f.path)) {
+      box.dataset.path = f.path;
+      return;
+    }
+    stopInline();
+    return;
+  }
+  box.hidden = false;
+  box.onclick = null;
+  if (!f || !f.preview) {
+    box.className = 'sm-pv empty';
+    box.innerHTML = `<div class="sm-pv-empty">${f ? '正在加载预览…' : '选中文件后在这里预览'}</div>`;
+    return;
+  }
+  if (!f.preview.url || f.preview.kind === 'none') {
+    box.className = 'sm-pv empty';
+    box.innerHTML = `<div class="sm-pv-empty">这个文件没有内置预览</div>`;
+    return;
+  }
+  const pv = f.preview;
+  if (pv.kind === 'image') {
+    box.className = 'sm-pv image';
+    box.innerHTML = `<img src="${pv.url}" alt="" />`;
+  } else if (pv.kind === 'text') {
+    box.className = 'sm-pv ' + (pv.ext === 'md' ? 'md' : 'text');
+    box.innerHTML = `<div class="sm-pv-empty">正在读取…</div>`;
+    const path = f.path;
+    ensureText(path, pv, (t) => {
+      if (!S.current || S.current.path !== path || box.hidden || box.dataset.mode === 'playing') return;
+      if (t == null) { box.innerHTML = `<div class="sm-pv-empty">无法读取文本预览</div>`; return; }
+      const cut = t.length > 8000;
+      const body = cut ? t.slice(0, 8000) : t;
+      if (pv.ext === 'md') box.innerHTML = `<div class="pv-md">${renderMarkdown(body)}</div>`;
+      else {
+        box.innerHTML = `<pre class="pv-text"></pre>`;
+        box.querySelector('.pv-text').textContent = body + (cut ? '\n…（内容过长，仅预览前 8000 字符）' : '');
+      }
+      box.scrollTop = 0;
+    });
+  } else if (pv.kind === 'video') {
+    const c = V(f.path);
+    box.className = 'sm-pv video';
+    const cover = `<div class="pv-play"><i>▶</i></div><span class="pv-badge">点击播放</span>`;
+    if (c.thumb) box.innerHTML = `<img src="${c.thumb}" alt="" />${cover}`;
+    else {
+      box.innerHTML = `<video src="${pv.url}" muted preload="metadata" playsinline></video>${cover}`;
+      watchFrame(box, f.path);
+    }
+    box.onclick = (e) => {
+      if (e.target.closest('.pv-stop')) return;
+      if (box.dataset.mode === 'playing') return;
+      playInline();
+    };
+    // 切换文件自动播放（默认开）：只对刚切过来的文件自动起播一次
+    if (auto && simpleAutoPath !== f.path) {
+      simpleAutoPath = f.path;
+      playInline();
+    }
+  }
 }
 
 /* ---- 输入框里暂存的标签：可点叉移除 ---- */

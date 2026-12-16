@@ -6,6 +6,7 @@ function applyMini(on, restoreHeight = true) {
   document.body.classList.toggle('simple-mini', on);
   // html 那层底色也得一起摘掉，否则页面永远不透
   document.documentElement.classList.toggle('simple-mini', on);
+  if (typeof renderSimplePreview === 'function') renderSimplePreview();
   if (on) {
     S.miniH = 0;                 // 每次都重新量：窗口可能刚被还原过，高度不可信
     requestAnimationFrame(syncMiniHeight);

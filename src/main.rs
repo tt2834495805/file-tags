@@ -847,6 +847,8 @@ fn settings_json(st: &store::Store) -> Value {
         "oneLayer": st.one_layer,
         "simpleMode": st.simple_mode,
         "simpleMini": st.simple_mini,
+        "simplePreview": st.simple_preview,
+        "simpleAutoplay": st.simple_autoplay,
     })
 }
 
@@ -1330,6 +1332,14 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                     }
                     "simple" => {
                         want_simple = Some(v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.simple_mode));
+                    }
+                    "simplePreview" => {
+                        st.store.simple_preview = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.simple_preview);
+                        label = format!("简洁模式预览：{}", if st.store.simple_preview { "开" } else { "关" });
+                    }
+                    "simpleAutoplay" => {
+                        st.store.simple_autoplay = v.get("value").and_then(|x| x.as_bool()).unwrap_or(!st.store.simple_autoplay);
+                        label = format!("切换文件自动播放：{}", if st.store.simple_autoplay { "开" } else { "关" });
                     }
                     _ => {}
                 }

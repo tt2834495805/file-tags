@@ -156,7 +156,7 @@ window.__ft_receive = function (raw) {
       c.state = msg.state;
       c.pct = msg.pct || 0;
       c.text = msg.text || '';
-      const box = $('preview');
+      const box = pvBox();
       const cur = S.current && S.current.path === msg.path;
       const live = cur && box.dataset.mode === 'playing';
       if (msg.dur && PL && cur) PL.dur = msg.dur;
@@ -223,6 +223,10 @@ window.__ft_receive = function (raw) {
     case 'videoThumb': {
       const c = V(msg.path);
       c.thumb = msg.url;
+      if (document.body.classList.contains('simple-on')) {
+        if (S.current && S.current.path === msg.path) renderSimplePreview();
+        break;
+      }
       const box = $('preview');
       if (S.current && S.current.path === msg.path && box.dataset.mode !== 'playing'
         && S.current.preview && S.current.preview.kind === 'video') {
@@ -274,6 +278,8 @@ function applyState(msg) {
 }
 
 function setSimple(on) {
+  // 切换模式前先停掉正在播的内嵌视频，避免播放器留在隐藏的预览块里
+  if ($('preview').dataset.mode === 'playing' || ($('smPreview') && $('smPreview').dataset.mode === 'playing')) stopInline();
   document.body.classList.toggle('simple-on', on);
   if (on) {
     S.settings.simpleMode = true;

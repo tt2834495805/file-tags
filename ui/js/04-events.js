@@ -442,6 +442,18 @@ function wireEvents() {
   $('btnWatch').onclick = () => send({ cmd: 'watch', on: !S.watching });
   $('btnSimple').onclick = () => send({ cmd: 'simple', on: true });
   $('smExit').onclick = () => send({ cmd: 'simple', on: false });
+  $('smPvToggle').onclick = () => {
+    const on = !(S.settings.simplePreview !== false);
+    S.settings.simplePreview = on;
+    send({ cmd: 'set', key: 'simplePreview', value: on });
+    renderSimplePreview();
+  };
+  $('smAuto').onclick = () => {
+    const on = !(S.settings.simpleAutoplay !== false);
+    S.settings.simpleAutoplay = on;
+    send({ cmd: 'set', key: 'simpleAutoplay', value: on });
+    renderSimplePreview(true);
+  };
   $('smMini').onclick = () => {
     const on = !document.body.classList.contains('simple-mini');
     S.settings.simpleMini = on;
@@ -458,7 +470,14 @@ function wireEvents() {
     $('smInput').value = '';
     addTagsSimple(tags);
   };
-  $('smInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('smAdd').click(); });
+  $('smInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { $('smAdd').click(); return; }
+    // 光标还在输入框里也能上下切换文件，预览跟着换
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      moveRow(e.key === 'ArrowDown' ? 1 : -1);
+    }
+  });
   $('smInput').addEventListener('input', filterHistory);
 
   document.querySelectorAll('[data-win]').forEach((b) => {

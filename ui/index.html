@@ -294,11 +294,14 @@
     <div class="sm-head">
       <div class="sm-title">当前选中 <span class="sm-src" id="smSrc"></span></div>
       <div class="sm-acts">
+        <button class="icon-btn" id="smPvToggle" title="显示 / 隐藏预览"><span data-ico="image"></span></button>
+        <button class="icon-btn" id="smAuto" title="切换文件自动播放视频"><span data-ico="play"></span></button>
         <button class="icon-btn" id="smMini" title="mini 模式：只留文件名、输入框和标签，窗口贴内容、整体半透明"><span data-ico="shrink"></span></button>
         <button class="icon-btn" id="smExit" title="退出简洁模式"><span data-ico="expand"></span></button>
       </div>
     </div>
     <div class="sm-file" id="smFile">等待资源管理器 / Arke 选中文件…</div>
+    <div class="sm-pv" id="smPreview" hidden></div>
     <div class="sm-stash" id="smStash" hidden></div>
     <div class="sm-tags" id="smTags"></div>
     <div class="tagline">

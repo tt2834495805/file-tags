@@ -29,6 +29,10 @@ pub struct Store {
     pub simple_mode: bool,
     /// 简洁模式里的 mini 形态（只留文件名、输入框、固定标签、两排历史标签，窗口贴内容高度、整体半透明）
     pub simple_mini: bool,
+    /// 简洁模式（非 mini）是否展开预览区
+    pub simple_preview: bool,
+    /// 简洁模式切换文件时，视频是否自动播放
+    pub simple_autoplay: bool,
     /// 固定标签：详情面板与简洁模式里点的快捷键，可在设置里编辑
     pub fixed_tags: Vec<String>,
     /// 最近搜索词，最新的在前
@@ -77,6 +81,8 @@ impl Default for Store {
             one_layer: false,
             simple_mode: false,
             simple_mini: false,
+            simple_preview: true,
+            simple_autoplay: true,
             fixed_tags: default_fixed_tags(),
             search_history: Vec::new(),
             ui_detail_w: 0,
