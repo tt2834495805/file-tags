@@ -48,6 +48,12 @@ pub struct Store {
     pub win_w: Option<u32>,
     pub win_h: Option<u32>,
     pub win_max: Option<bool>,
+    /// 自动备份目录（空 = 关闭）
+    pub auto_backup_dir: String,
+    /// 最近一次自动备份的时间戳（UTC YYYYMMDD-HHMMSSZ，用于界面展示与按天判断）
+    pub auto_backup_last: String,
+    /// 最近一次自动备份的 Unix 秒（退出时防抖用）
+    pub auto_backup_ts: u64,
 }
 
 /// 固定标签默认值（老存档里没有这个字段时用）
@@ -83,6 +89,9 @@ impl Default for Store {
             win_w: None,
             win_h: None,
             win_max: None,
+            auto_backup_dir: String::new(),
+            auto_backup_last: String::new(),
+            auto_backup_ts: 0,
         }
     }
 }

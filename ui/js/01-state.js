@@ -36,6 +36,7 @@ const S = {
   ui: { detailW: 0, pvH: 0 }, // 可拖拽面板尺寸：详情面板宽度 / 预览高度（0 = 默认，存后端 store.json）
   vmem: { vol: 1, mute: false, pos: {} }, // 视频记忆：音量 / 静音 / 各文件上次播放位置（秒）
   miniH: 0,             // mini 形态下已上报的窗口高度，避免重复发
+  backup: { dir: '', keep: 10, last: '' }, // 自动备份状态：目录 / 保留份数 / 最近一次时间戳
 };
 
 /* 简洁模式窗口尺寸，跟 Rust 端 SIMPLE_WIDTH / SIMPLE_HEIGHT 保持一致 */

@@ -258,6 +258,9 @@
             <div class="view-head">
               <span id="viewName">预览</span>
               <div class="ph-actions">
+                <button class="btn sm" id="viewPrev" title="上一个可预览文件 (←)">←</button>
+                <button class="btn sm" id="viewNext" title="下一个可预览文件 (→)">→</button>
+                <span class="view-pos" id="viewPos"></span>
                 <button class="btn sm" id="viewSys">系统程序</button>
                 <button class="btn sm" id="viewClose">关闭</button>
               </div>
@@ -373,6 +376,18 @@
           <b>导出当前筛选结果 CSV</b>
           <span id="exportFilteredSub">把当前列表里的文件（含未打标签）导出为 CSV：路径、文件名、标签、大小、修改时间</span>
         </button>
+      </div>
+      <div class="bk-box">
+        <div class="bk-head">
+          <b>自动备份</b>
+          <span class="cell-muted">仅 JSON（可直接用于恢复）；每天首次启动与退出时写入，只保留最近 10 份</span>
+        </div>
+        <div class="bk-status" id="bkStatus">未开启</div>
+        <div class="bk-acts">
+          <button class="btn sm" id="bkChoose">选择备份目录</button>
+          <button class="btn sm" id="bkNow" hidden>立即备份</button>
+          <button class="btn sm ghost" id="bkOff" hidden>关闭自动备份</button>
+        </div>
       </div>
     </div>
   </div>

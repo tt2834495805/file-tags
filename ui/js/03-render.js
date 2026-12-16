@@ -873,14 +873,62 @@ function openView() {
       }
     });
     $('viewTip').textContent = md
-      ? 'Markdown 渲染预览；「系统程序」可用外部编辑器打开原文件。'
-      : '纯文本预览；「系统程序」可用外部编辑器打开原文件。';
+      ? 'Markdown 渲染预览；← → 切换相邻文件；「系统程序」可用外部编辑器打开原文件。'
+      : '纯文本预览；← → 切换相邻文件；「系统程序」可用外部编辑器打开原文件。';
+    syncViewNav();
     return;
   }
 
   img.hidden = false;
   img.src = f.preview.url;
-  $('viewTip').textContent = '原比例缩放显示；「系统程序」可用外部看图工具打开。';
+  $('viewTip').textContent = '原比例缩放显示；← → 切换相邻文件；「系统程序」可用外部看图工具打开。';
+  syncViewNav();
+}
+
+/** 放大预览里可以左右翻看的文件：当前可见列表中能内置放大预览的图片 / 文本文件。
+    搜索结果项里没有 preview 字段（只有选中后才下发），这里按后缀 / 大小判断，与后端 preview_json 保持一致。 */
+const PV_IMG_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'];
+const PV_TXT_EXT = ['txt', 'log', 'md', 'json', 'xml', 'csv', 'ini', 'bat', 'cmd', 'rs', 'js', 'css', 'html', 'py', 'java', 'toml', 'yml', 'yaml'];
+function canLayerPreview(f) {
+  if (f.preview) return f.preview.kind === 'image' || f.preview.kind === 'text';
+  const name = f.name || baseName(f.path) || '';
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  if (PV_IMG_EXT.includes(ext)) return true;
+  if (PV_TXT_EXT.includes(ext)) return !(f.size > 3 * 1024 * 1024);
+  return false;
+}
+
+function previewNavList() {
+  return visibleFiles().filter(canLayerPreview);
+}
+
+/** 等待新选中的文件详情回来后再打开放大预览（避免拿到还没带 preview 的旧对象） */
+let pendingViewOpen = false;
+
+/** 同步放大预览的「上一个 / 下一个」按钮可用状态和序号 */
+function syncViewNav() {
+  const list = previewNavList();
+  const idx = list.findIndex((f) => S.current && f.path === S.current.path);
+  const prev = $('viewPrev');
+  const next = $('viewNext');
+  if (prev) prev.disabled = idx <= 0;
+  if (next) next.disabled = idx < 0 || idx >= list.length - 1;
+  if ($('viewPos')) $('viewPos').textContent = idx >= 0 ? `${idx + 1} / ${list.length}` : '';
+}
+
+/** 放大预览里切到上一个 / 下一个可预览文件（保持预览层打开） */
+function openViewAt(delta) {
+  if ($('viewLayer').hidden) return false;
+  const list = previewNavList();
+  const idx = list.findIndex((f) => S.current && f.path === S.current.path);
+  if (idx < 0) return false;
+  const ni = idx + delta;
+  if (ni < 0 || ni >= list.length) return false;
+  closeView();
+  pendingViewOpen = true;
+  setCurrentFile(list[ni]);
+  return true;
 }
 
 function closeView() {

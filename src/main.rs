@@ -381,6 +381,21 @@ fn main() {
 
     let state = Arc::new(Mutex::new(AppState::new()));
     boot_mark("AppState::new");
+    // 自动备份：开启了目录且今天还没备份过，就在后台线程写一份，不拖慢启动
+    {
+        let st_bg = state.clone();
+        std::thread::spawn(move || {
+            if let Ok(st) = st_bg.lock() {
+                if st.store.auto_backup_dir.is_empty() {
+                    return;
+                }
+                if st.store.auto_backup_last.starts_with(&local_day_stamp()) {
+                    return;
+                }
+            }
+            let _ = write_auto_backup(&st_bg, true);
+        });
+    }
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -555,6 +570,8 @@ fn main() {
                         let _ = st.store.save();
                     }
                 }
+                // 开了自动备份的话退出前再写一份（10 分钟内刚备过会自动跳过）
+                let _ = write_auto_backup(&run_state, false);
                 tray::shutdown();
                 video::clear();
                 *control_flow = ControlFlow::Exit;
@@ -868,6 +885,7 @@ fn state_json(state: &Arc<Mutex<AppState>>) -> Value {
             "mute": st.store.video_mute,
             "vpos": st.store.video_pos,
         },
+        "backup": backup_json(&st.store),
         "pageSize": 100,
         "argv": std::env::args().collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -1215,6 +1233,49 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             }
         }
 
+        // 自动备份：选一个目录开启（设定后立刻备份一次）
+        "auto_backup_set" => {
+            let dir = match v
+                .get("dir")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(d) => Some(d),
+                None => explorer::pick_folder_title(HWND(std::ptr::null_mut()), "选择自动备份目录"),
+            };
+            let Some(dir) = dir else { return };
+            if let Ok(mut st) = state.lock() {
+                st.store.auto_backup_dir = dir.clone();
+                let _ = st.store.save();
+            }
+            emit_backup(state, proxy);
+            match write_auto_backup(state, true) {
+                Ok(Some(name)) => toast(proxy, &format!("已开启自动备份到 {dir}（{name}）"), "ok"),
+                Ok(None) => {}
+                Err(e) => toast(proxy, &format!("自动备份失败：{e}"), "error"),
+            }
+            emit_backup(state, proxy);
+        }
+
+        "auto_backup_now" => {
+            match write_auto_backup(state, true) {
+                Ok(Some(name)) => toast(proxy, &format!("已备份（{name}）"), "ok"),
+                Ok(None) => toast(proxy, "还没设置自动备份目录", "info"),
+                Err(e) => toast(proxy, &format!("自动备份失败：{e}"), "error"),
+            }
+            emit_backup(state, proxy);
+        }
+
+        "auto_backup_off" => {
+            if let Ok(mut st) = state.lock() {
+                st.store.auto_backup_dir.clear();
+                let _ = st.store.save();
+            }
+            emit_backup(state, proxy);
+            toast(proxy, "已关闭自动备份（已有备份文件保留）", "ok");
+        }
+
         // 从备份恢复：选一个导出过的 file-tags-backup-*.json。
         // mode = "overwrite"（默认）：设置与标签全部按备份替换；mode = "merge"：合并计数与列表，保留当前设置。
         "import_backup" => {
@@ -1370,6 +1431,108 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 自动备份保留份数
+const AUTO_BACKUP_KEEP: usize = 10;
+
+fn backup_json(st: &store::Store) -> Value {
+    json!({
+        "dir": st.auto_backup_dir,
+        "keep": AUTO_BACKUP_KEEP,
+        "last": st.auto_backup_last,
+    })
+}
+
+fn emit_backup(state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<UserEvent>) {
+    if let Ok(st) = state.lock() {
+        emit(proxy, json!({"type": "backup", "backup": backup_json(&st.store)}));
+    }
+}
+
+/// 本地日期 YYYYMMDD：自动备份「每天第一次启动」按本地日期判断，不用 UTC 免得时区错天
+fn local_day_stamp() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay)
+}
+
+/// 自动备份：往设置的目录写一份 `file-tags-auto-<时间戳>.json`（可直接用于「从备份恢复」），
+/// 然后把该目录里旧的自动备份删掉，只保留最近 AUTO_BACKUP_KEEP 份。
+/// `force = false` 时 10 分钟内刚备份过就跳过（退出时防抖）。返回写入的文件名。
+fn write_auto_backup(
+    state: &Arc<Mutex<AppState>>,
+    force: bool,
+) -> Result<Option<String>, String> {
+    let dir = {
+        let st = state.lock().map_err(|_| "状态被锁定".to_string())?;
+        if st.store.auto_backup_dir.trim().is_empty() {
+            return Ok(None);
+        }
+        if !force {
+            let now = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if st.store.auto_backup_ts > 0 && now.saturating_sub(st.store.auto_backup_ts) < 600 {
+                return Ok(None);
+            }
+        }
+        st.store.auto_backup_dir.clone()
+    };
+    let stamp = stamp_utc();
+    let (payload, now_secs) = {
+        let st = state.lock().map_err(|_| "状态被锁定".to_string())?;
+        let payload = json!({
+            "app": "FileTags",
+            "version": env!("CARGO_PKG_VERSION"),
+            "exportedAt": stamp,
+            "settings": settings_json(&st.store),
+            "fixedTags": st.store.fixed_tags,
+            "archivePaths": st.store.archive_paths,
+            "searchHistory": st.store.search_history,
+            "historyA": st.store.history_a,
+            "historyB": st.store.history_b,
+            "files": [],
+        });
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        (payload, now)
+    };
+    let root = Path::new(&dir);
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let mut name = format!("file-tags-auto-{stamp}.json");
+    let mut n = 1;
+    while root.join(&name).exists() {
+        name = format!("file-tags-auto-{stamp}-{n}.json");
+        n += 1;
+    }
+    let tmp = root.join(format!("{name}.tmp"));
+    fs::write(&tmp, serde_json::to_string_pretty(&payload).unwrap_or_default().as_bytes())
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, root.join(&name)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    // 只清理自己生成的 file-tags-auto-*.json，按文件名（时间戳）倒序保留最新若干份
+    if let Ok(rd) = fs::read_dir(root) {
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+            .filter(|s| s.starts_with("file-tags-auto-") && s.ends_with(".json"))
+            .collect();
+        names.sort_by(|a, b| b.cmp(a));
+        for old in names.into_iter().skip(AUTO_BACKUP_KEEP) {
+            let _ = fs::remove_file(root.join(old));
+        }
+    }
+    if let Ok(mut st) = state.lock() {
+        st.store.auto_backup_last = stamp;
+        st.store.auto_backup_ts = now_secs;
+        let _ = st.store.save();
+    }
+    Ok(Some(name))
 }
 
 /// 文件名用的时间戳（UTC，避免依赖本地时区库）：YYYYMMDD-HHMMSSZ

@@ -305,6 +305,8 @@ function wireEvents() {
   };
   $('viewClose').onclick = closeView;
   $('viewSys').onclick = () => S.current && send({ cmd: 'open', path: S.current.path });
+  if ($('viewPrev')) $('viewPrev').onclick = () => openViewAt(-1);
+  if ($('viewNext')) $('viewNext').onclick = () => openViewAt(1);
   $('viewVideo').onerror = () => {
     const v = $('viewVideo');
     if (!v.getAttribute('src')) return;
@@ -314,7 +316,14 @@ function wireEvents() {
     if (e.target.id === 'viewLayer' || e.target.classList.contains('view-stage')) closeView();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('viewLayer').hidden) { e.stopPropagation(); closeView(); }
+    if ($('viewLayer').hidden) return;
+    if (e.key === 'Escape') { e.stopPropagation(); closeView(); return; }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      // 放大预览开着时 ← → 用来翻相邻预览，不移动背后的列表选中行
+      e.preventDefault();
+      e.stopPropagation();
+      openViewAt(e.key === 'ArrowLeft' ? -1 : 1);
+    }
   }, true);
 
   // Ctrl+Z 撤销上一次改名；焦点在输入框里就交给浏览器自己的文本撤销
@@ -515,6 +524,22 @@ function rebuildViewsIfNeeded() {
     card.innerHTML = originalListMarkup;
     wireTable();
   }
+}
+
+/** 把某个文件设为当前选中：通知后端、同步所在分页、重绘并滚动到可见 */
+function setCurrentFile(f) {
+  if (!f) return;
+  S.current = f;
+  send({ cmd: 'select', path: f.path });
+  const list = visibleFiles();
+  const idx = list.findIndex((x) => x.path === f.path);
+  if (idx >= 0) {
+    const page = Math.floor(idx / S.size) + 1;
+    if (page !== S.page) S.page = page;
+  }
+  render();
+  const el = document.querySelector(`.row[data-path="${CSS.escape(f.path)}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
 }
 
 /** 键盘上下移动当前行：没有选中时从第一条开始 */

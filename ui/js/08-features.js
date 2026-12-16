@@ -233,6 +233,7 @@ const HELP_SECTIONS = [
   ] },
   { title: '预览', rows: [
     [['点击预览'], '图片 / 文本放大查看，视频在卡片内直接播放'],
+    [['←', '→'], '放大预览时切换到上一个 / 下一个可预览文件'],
     [['拖动边缘'], '拖预览下方横条调整预览高度；拖列表与详情之间的缝隙调整详情宽度'],
     [['Esc'], '关闭放大预览或弹层'],
   ] },
@@ -269,7 +270,28 @@ function closeHelpModal() { $('helpModal').hidden = true; }
 function openExportModal() {
   const sub = $('exportFilteredSub');
   if (sub) sub.textContent = `把当前列表里的 ${visibleFiles().length} 个文件（含未打标签）导出为 CSV：路径、文件名、标签、大小、修改时间`;
+  renderBackupBox();
   $('exportModal').hidden = false;
+}
+
+/** 自动备份区：展示目录 / 最近备份时间，切换按钮显隐 */
+function fmtBackupStamp(s) {
+  if (!s) return '';
+  if (/^\d{8}-\d{6}Z$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(9, 11)}:${s.slice(11, 13)} UTC`;
+  return s;
+}
+
+function renderBackupBox() {
+  const st = $('bkStatus');
+  if (!st) return;
+  const b = S.backup || {};
+  const on = !!(b.dir && b.dir.trim());
+  $('bkNow').hidden = !on;
+  $('bkOff').hidden = !on;
+  $('bkChoose').textContent = on ? '更换备份目录' : '选择备份目录';
+  st.innerHTML = on
+    ? `目录：${esc(b.dir)}<br>最近备份：${b.last ? esc(fmtBackupStamp(b.last)) : '尚未备份'}（保留最近 ${b.keep || 10} 份）`
+    : '未开启';
 }
 
 function closeExportModal() { $('exportModal').hidden = true; }
@@ -340,4 +362,9 @@ function wireExtras() {
   };
   if ($('importOverwrite')) $('importOverwrite').onclick = () => { closeImportModal(); send({ cmd: 'import_backup', mode: 'overwrite' }); };
   if ($('importMerge')) $('importMerge').onclick = () => { closeImportModal(); send({ cmd: 'import_backup', mode: 'merge' }); };
+
+  // 自动备份
+  if ($('bkChoose')) $('bkChoose').onclick = () => send({ cmd: 'auto_backup_set' });
+  if ($('bkNow')) $('bkNow').onclick = () => send({ cmd: 'auto_backup_now' });
+  if ($('bkOff')) $('bkOff').onclick = () => send({ cmd: 'auto_backup_off' });
 }

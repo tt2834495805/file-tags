@@ -57,6 +57,11 @@ window.__ft_receive = function (raw) {
     case 'file':
       S.current = msg.file || null;
       render();
+      // 放大预览里点左右翻看：等新文件的 preview 回来再重新打开预览层
+      if (typeof pendingViewOpen !== 'undefined' && pendingViewOpen) {
+        pendingViewOpen = false;
+        if (S.current) openView();
+      }
       break;
     case 'tagged':
     case 'renamed':
@@ -140,6 +145,10 @@ window.__ft_receive = function (raw) {
     case 'simple': setSimple(!!msg.on); break;
     case 'simpleMini': applyMini(!!msg.on); break;
     case 'toast': toast(msg.text, msg.level || 'info'); break;
+    case 'backup':
+      S.backup = msg.backup || S.backup;
+      renderBackupBox();
+      break;
 
     // 视频兜底：准备进度 / 就绪 / 失败
     case 'videoState': {
@@ -249,6 +258,7 @@ function applyState(msg) {
   S.tags = msg.history || [];
   bumpTags();
   if (msg.ui && typeof syncUiPrefsFromState === 'function') syncUiPrefsFromState(msg.ui);
+  if (msg.backup) { S.backup = msg.backup; if (typeof renderBackupBox === 'function') renderBackupBox(); }
   S.size = msg.pageSize || 100;
   $('esPathText').textContent = msg.esPath || '未找到 es.exe';
   if (msg.esInstance) $('instText').textContent = msg.esInstance;
