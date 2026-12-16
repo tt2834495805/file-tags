@@ -276,9 +276,12 @@
     <div class="sm-pv" id="smPreview" hidden></div>
     <div class="sm-stash" id="smStash" hidden></div>
     <div class="sm-tags" id="smTags"></div>
-    <div class="tagline">
-      <input id="smInput" placeholder="输入标签，空格分隔" spellcheck="false" />
-      <button class="btn primary sm" id="smAdd">添加</button>
+    <div class="tagline-wrap">
+      <div class="tagline">
+        <input id="smInput" placeholder="输入标签，空格分隔" spellcheck="false" autocomplete="off" />
+        <button class="btn primary sm" id="smAdd">添加</button>
+      </div>
+      <div class="suggest" id="smSuggest" hidden></div>
     </div>
     <div class="sec-title">固定标签 <a class="link" data-fixed-edit title="编辑固定标签">编辑</a></div>
     <div class="chips" id="smFixed"></div>

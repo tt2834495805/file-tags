@@ -387,8 +387,8 @@ function wireEvents() {
     if (del && S.current) { send({ cmd: 'del_tag', path: S.current.path, tag: del.dataset.delTag }); return; }
     const letter = e.target.closest('[data-letter]');
     if (letter) { S.head = letter.dataset.letter; send({ cmd: 'history', head: S.head }); return; }
-    // 补全下拉
-    const sg = e.target.closest('[data-sg]');
+    // 补全下拉（正常模式 / 简洁模式共用一个选择逻辑，SUG 里记着当前是哪个输入框）
+    const sg = e.target.closest('.suggest .sug[data-sg]');
     if (sg) { e.preventDefault(); pickSuggest(Number(sg.dataset.sg)); return; }
     // 改名弹层里挑旧标签
     const pick = e.target.closest('[data-pick-tag]');
@@ -480,9 +480,22 @@ function wireEvents() {
     const raw = $('smInput').value;
     const tags = raw.replace(/[\[\]]/g, ' ').split(/[\s,，、]+/).filter(Boolean);
     $('smInput').value = '';
+    hideSuggest();
     addTagsSimple(tags);
   };
   $('smInput').addEventListener('keydown', (e) => {
+    const open = $('smSuggest') && !$('smSuggest').hidden && SUG.inputId === 'smInput' && SUG.items.length > 0;
+    if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      moveSuggest(e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (open && (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey))) {
+      e.preventDefault();
+      pickSuggest(SUG.idx);
+      return;
+    }
+    if (e.key === 'Escape' && open) { e.preventDefault(); hideSuggest(); return; }
     if (e.key === 'Enter') { $('smAdd').click(); return; }
     // 光标还在输入框里也能上下切换文件，预览跟着换
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -490,7 +503,12 @@ function wireEvents() {
       moveRow(e.key === 'ArrowDown' ? 1 : -1);
     }
   });
-  $('smInput').addEventListener('input', filterHistory);
+  $('smInput').addEventListener('input', () => {
+    filterHistory();
+    renderSmSuggest();
+  });
+  $('smInput').addEventListener('blur', () => setTimeout(hideSuggest, 120));
+  $('smInput').addEventListener('focus', () => { if (lastTokenOf($('smInput'))) renderSmSuggest(); });
 
   document.querySelectorAll('[data-win]').forEach((b) => {
     b.onclick = () => send({ cmd: 'window', action: b.dataset.win });

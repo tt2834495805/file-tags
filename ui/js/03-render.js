@@ -1195,13 +1195,14 @@ function validateTagInput() {
   return bad;
 }
 
-/* ---- 标签输入：自动补全 ---- */
-let SUG = { items: [], idx: -1 };
+/* ---- 标签输入：自动补全（正常模式 + 简洁模式共用） ---- */
+let SUG = { items: [], idx: -1, inputId: 'tagInput', boxId: 'tagSuggest' };
 
-function currentToken() {
-  const parts = ($('tagInput').value || '').split(/[\s,，、]+/);
+function lastTokenOf(input) {
+  const parts = ((input && input.value) || '').split(/[\s,，、]+/);
   return (parts[parts.length - 1] || '').trim();
 }
+function currentToken() { return lastTokenOf($('tagInput')); }
 
 /** 标签匹配统一规则（历史标签过滤与输入补全共用）：
     0 标签前缀 > 1 首字母前缀 > 2 全拼前缀 > 3 标签包含 > 4 全拼包含，-1 不匹配 */
@@ -1218,11 +1219,12 @@ function tagMatchRank(tag, py, full, q) {
   return -1;
 }
 
-function suggestFor(token) {
+function suggestFor(token, exclude) {
   const q = token.toLowerCase();
   if (!q) return [];
   const out = [];
   for (const [t, n, py, full] of S.tags) {
+    if (exclude && exclude.has(t)) continue;   // 当前文件已经有的标签不用再补
     const rank = tagMatchRank(t, py, full, q);
     if (rank < 0) continue;
     out.push({ t, n, py, full, rank });
@@ -1231,45 +1233,84 @@ function suggestFor(token) {
   return out.slice(0, 8);
 }
 
-function renderSuggest() {
-  const box = $('tagSuggest');
-  if (!box) return;
-  const items = suggestFor(currentToken());
-  SUG = { items, idx: items.length ? 0 : -1 };
-  if (!items.length) { box.hidden = true; box.innerHTML = ''; return; }
-  box.hidden = false;
-  box.innerHTML = items.map((it, i) =>
-    `<div class="sug${i === SUG.idx ? ' on' : ''}" data-sg="${i}">
-       <span>${esc(it.t)}</span><span class="py">${esc(it.py || '')}</span><b>${it.n}</b>
-     </div>`).join('');
+/** 把标签名里命中的那一段标出来，一眼看清补的是哪 */
+function hlTag(name, token) {
+  const i = token ? name.toLowerCase().indexOf(token.toLowerCase()) : -1;
+  if (i < 0) return esc(name);
+  return esc(name.slice(0, i)) + '<mark>' + esc(name.slice(i, i + token.length)) + '</mark>' + esc(name.slice(i + token.length));
 }
+
+function renderSuggestFor(inputId, boxId) {
+  const input = $(inputId);
+  const box = $(boxId);
+  if (!input || !box) return;
+  const token = lastTokenOf(input);
+  const exclude = new Set((S.current && S.current.tags) || []);
+  const items = suggestFor(token, exclude);
+  SUG = { items, idx: items.length ? 0 : -1, inputId, boxId };
+  if (!items.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+  } else {
+    box.hidden = false;
+    box.innerHTML = items.map((it, i) =>
+      `<div class="sug${i === SUG.idx ? ' on' : ''}" data-sg="${i}">
+         <span>${hlTag(it.t, token)}</span><span class="py">${esc(it.py || '')}</span><b>${it.n}</b>
+       </div>`).join('');
+  }
+  if (boxId === 'smSuggest' && document.body.classList.contains('simple-mini') && typeof syncMiniHeight === 'function') {
+    requestAnimationFrame(syncMiniHeight);
+  }
+}
+
+function renderSuggest() { renderSuggestFor('tagInput', 'tagSuggest'); }
+function renderSmSuggest() { renderSuggestFor('smInput', 'smSuggest'); }
 
 function moveSuggest(d) {
   if (!SUG.items.length) return;
   SUG.idx = (SUG.idx + d + SUG.items.length) % SUG.items.length;
-  box().querySelectorAll('.sug').forEach((el, i) => el.classList.toggle('on', i === SUG.idx));
+  const b = $(SUG.boxId || 'tagSuggest');
+  if (!b) return;
+  b.querySelectorAll('.sug').forEach((el, i) => el.classList.toggle('on', i === SUG.idx));
+  const cur = b.querySelector('.sug.on');
+  if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
 }
-
-function box() { return $('tagSuggest'); }
 
 function pickSuggest(i) {
   const it = SUG.items[i];
   if (!it) return;
-  const parts = ($('tagInput').value || '').split(/[\s,，、]+/).filter(Boolean);
+  const inputId = SUG.inputId || 'tagInput';
+  const input = $(inputId);
+  if (!input) return;
+  const parts = (input.value || '').split(/[\s,，、]+/).filter(Boolean);
   parts.pop();
   parts.push(it.t);
-  $('tagInput').value = parts.join(' ');
+  input.value = parts.join(' ') + ' ';
   hideSuggest();
-  renderTagTokens();
-  validateTagInput();
-  filterHistory();
-  $('tagInput').focus();
+  if (inputId === 'smInput') {
+    filterHistory();
+    if (document.body.classList.contains('simple-mini') && typeof syncMiniHeight === 'function') {
+      requestAnimationFrame(syncMiniHeight);
+    }
+  } else {
+    renderTagTokens();
+    validateTagInput();
+    filterHistory();
+  }
+  input.focus();
+  const n = input.value.length;
+  try { input.setSelectionRange(n, n); } catch (_) {}
 }
 
 function hideSuggest() {
-  const b = $('tagSuggest');
-  if (b) { b.hidden = true; b.innerHTML = ''; }
-  SUG = { items: [], idx: -1 };
+  for (const id of ['tagSuggest', 'smSuggest']) {
+    const b = $(id);
+    if (b) { b.hidden = true; b.innerHTML = ''; }
+  }
+  SUG = { items: [], idx: -1, inputId: 'tagInput', boxId: 'tagSuggest' };
+  if (document.body.classList.contains('simple-mini') && typeof syncMiniHeight === 'function') {
+    requestAnimationFrame(syncMiniHeight);
+  }
 }
 
 /* ---- 标签改名 / 合并弹层 ---- */

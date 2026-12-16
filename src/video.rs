@@ -140,6 +140,7 @@ pub fn clear() -> usize {
     n
 }
 
+#[derive(Clone)]
 pub struct Info {
     pub vcodec: String,
     pub acodec: String,
@@ -148,8 +149,35 @@ pub struct Info {
     pub height: u32,
 }
 
+/// 探测结果按「路径 + 大小 + 修改时间」缓存：之前每次选中视频 / seek 都要起一次 64MB 的 ffmpeg。
+type ProbeKey = (u64, u64);
+static PROBE_CACHE: Mutex<Option<std::collections::HashMap<String, (ProbeKey, Option<Info>)>>> =
+    Mutex::new(None);
+
+fn file_stamp(file: &str) -> Option<ProbeKey> {
+    let meta = std::fs::metadata(file).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
 /// ffmpeg -i 探测：信息全在 stderr，而且退出码永远非零，所以只看输出不看状态。
 pub fn probe(ff: &Path, file: &str) -> Option<Info> {
+    let key = file.to_lowercase();
+    let stamp = file_stamp(file);
+    if let Some(stamp) = stamp {
+        if let Ok(g) = PROBE_CACHE.lock() {
+            if let Some((st, info)) = g.as_ref().and_then(|m| m.get(&key)) {
+                if *st == stamp {
+                    return info.clone();
+                }
+            }
+        }
+    }
     let mut cmd = Command::new(ff);
     cmd.arg("-hide_banner")
         .arg("-i")
@@ -189,10 +217,22 @@ pub fn probe(ff: &Path, file: &str) -> Option<Info> {
             info.acodec = after_colon(line, "Audio:");
         }
     }
-    if info.vcodec.is_empty() {
-        return None;
+    let result = if info.vcodec.is_empty() {
+        None
+    } else {
+        Some(info)
+    };
+    if let Some(stamp) = stamp {
+        if let Ok(mut g) = PROBE_CACHE.lock() {
+            let map = g.get_or_insert_with(std::collections::HashMap::new);
+            // 正常使用不会堆太多，切换到大目录时顺手收着点
+            if map.len() > 512 {
+                map.clear();
+            }
+            map.insert(key, (stamp, result.clone()));
+        }
     }
-    Some(info)
+    result
 }
 
 fn after_colon(line: &str, tag: &str) -> String {
@@ -523,11 +563,14 @@ pub fn spawn_live(
         cmd.arg("-ss").arg(format!("{ss:.3}"));
     }
     cmd.arg("-i").arg(file);
-    add_encoder_args(&mut cmd, h264_encoder(ff));
+    let enc = h264_encoder(ff);
+    add_encoder_args(&mut cmd, enc);
     cmd.arg("-pix_fmt").arg("yuv420p");
-    // 预览窗只有一百多像素高，720 足够看清，也不至于转不动（1080p 待 720 约 3x 实时）
-    if info.height > 720 {
-        cmd.arg("-vf").arg("scale=-2:720");
+    // 预览窗只有一百多像素高：硬编可以 720 实时转；软编（libx264）降到 480 省 CPU，
+    // 否则没有显卡硬编的机器更容易转得比播得慢。
+    let max_h = if enc == "libx264" { 480 } else { 720 };
+    if info.height > max_h {
+        cmd.arg("-vf").arg(format!("scale=-2:{max_h}"));
     }
     cmd.arg("-c:a").arg("aac").arg("-b:a").arg("160k");
     // seek 出来的时间戳会是负数，归零后浏览器看到的时间轴才从 0 开始

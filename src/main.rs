@@ -534,6 +534,8 @@ fn main() {
         ));
     // 几何变化后延迟落盘（拖拽过程中事件很多，等安静 700ms 再写）
     let mut geom_dirty_at: Option<Instant> = None;
+    // 退出简洁模式后隔几十毫秒再核对一次几何：Windows/tao 偶尔会把尺寸吃掉几像素
+    let mut restore_fix: Option<((i32, i32), (u32, u32), Instant)> = None;
 
     // 启动就停在 mini：先按整窗半透明开，前端就绪后如需毛玻璃会再请求采样。
     glass::set_mini(hwnd_of(&window), simple_active && mini_active && !backdrop::ENABLED);
@@ -544,9 +546,13 @@ fn main() {
     let run_state = state.clone();
     event_loop.run(move |event, _, control_flow| {
         // 有几何变化等待落盘时用 WaitUntil 定个闹钟；AboutToWait 也会走这里，不能无条件重置成 Wait
-        *control_flow = match geom_dirty_at {
-            Some(t) => ControlFlow::WaitUntil(t + Duration::from_millis(800)),
-            None => ControlFlow::Wait,
+        let geom_at = geom_dirty_at.map(|t| t + Duration::from_millis(800));
+        let fix_at = restore_fix.map(|(_, _, t)| t + Duration::from_millis(80));
+        *control_flow = match (geom_at, fix_at) {
+            (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
+            (Some(a), None) => ControlFlow::WaitUntil(a),
+            (None, Some(b)) => ControlFlow::WaitUntil(b),
+            (None, None) => ControlFlow::Wait,
         };
         match event {
             Event::WindowEvent {
@@ -632,8 +638,9 @@ fn main() {
             }
 
             Event::UserEvent(UserEvent::SimpleSize(h)) => {
-                // 只动高度，宽度固定；高度由前端量内容得到
-                if h.is_finite() && h >= 100.0 {
+                // 只动高度，宽度固定；高度由前端量内容得到。
+                // 只在简洁 + mini 形态下生效，退回去时残留的 simple_height 不能改普通窗口。
+                if simple_active && mini_active && h.is_finite() && h >= 100.0 {
                     window.set_inner_size(LogicalSize::new(SIMPLE_WIDTH, h));
                     // 高度变了窗口矩形也变了，底图得重采
                     if simple_active && mini_active && backdrop::ENABLED {
@@ -729,8 +736,27 @@ fn main() {
                 }
             }
 
-            // 几何变化安静下来 → 写进 store.json
+            // 几何变化安静下来 → 写进 store.json；顺带核对退出简洁模式后的还原结果
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                if let Some((pos, size, at)) = restore_fix {
+                    if at.elapsed() >= Duration::from_millis(70) {
+                        restore_fix = None;
+                        if !simple_active && !window.is_maximized() && !window.is_minimized() {
+                            let cur_pos = window.outer_position().ok();
+                            let cur_size = window.inner_size();
+                            let pos_ok = cur_pos
+                                .map(|p| p.x == pos.0 && p.y == pos.1)
+                                .unwrap_or(true);
+                            let size_ok = cur_size.width == size.0 && cur_size.height == size.1;
+                            if !pos_ok || !size_ok {
+                                let _ = window.set_outer_position(PhysicalPosition::new(pos.0, pos.1));
+                                window.set_inner_size(PhysicalSize::new(size.0, size.1));
+                                normal_rect = (pos.0, pos.1, size.0, size.1);
+                                geom_dirty_at = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
                 if geom_dirty_at.map(|t| t.elapsed() >= Duration::from_millis(750)).unwrap_or(false) {
                     geom_dirty_at = None;
                     if !simple_active {
@@ -783,19 +809,26 @@ fn main() {
                     }
                 } else {
                     window.set_always_on_top(false);
+                    restore_fix = None;
+                    geom_dirty_at = None;
                     match normal_geom.take() {
                         // 进入前是最大化：恢复最大化就行，坐标没意义
                         Some((_, _, _, _, true)) => window.set_maximized(true),
                         Some((x, y, w, h, false)) => {
-                            window.set_inner_size(PhysicalSize::new(w, h));
                             let _ = window.set_outer_position(PhysicalPosition::new(x, y));
+                            window.set_inner_size(PhysicalSize::new(w, h));
+                            normal_rect = (x, y, w, h);
+                            restore_fix = Some(((x, y), (w, h), Instant::now()));
                         }
                         // 没记录（比如启动就在简洁模式）：回到启动时的位置和大小
                         None => {
-                            window.set_inner_size(PhysicalSize::new(boot_size.width, boot_size.height));
-                            if let Some(p) = boot_pos {
-                                let _ = window.set_outer_position(p);
-                            }
+                            let (w, h) = (boot_size.width, boot_size.height);
+                            let x = boot_pos.map(|p| p.x).unwrap_or(normal_rect.0);
+                            let y = boot_pos.map(|p| p.y).unwrap_or(normal_rect.1);
+                            let _ = window.set_outer_position(PhysicalPosition::new(x, y));
+                            window.set_inner_size(PhysicalSize::new(w, h));
+                            normal_rect = (x, y, w, h);
+                            restore_fix = Some(((x, y), (w, h), Instant::now()));
                         }
                     }
                 }

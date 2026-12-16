@@ -432,6 +432,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   font-size: 12.5px; outline: 0; transition: border-color .12s, box-shadow .12s;
 }
 .field input:focus, .tagline input:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px rgba(124, 92, 252, .1); background: #fff; }
+.tagline-wrap { position: relative; }
 .tagline { display: flex; gap: 6px; }
 .tagline input { flex: 1; }
 
@@ -561,7 +562,8 @@ body.simple-mini .sm-stash { background: rgba(255, 255, 255, .55); color: #5b4bc
   max-height: 118px; overflow-y: auto; color: var(--text);
 }
 .sm-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
-.simple .tagline { margin-bottom: 2px; }
+.simple .tagline-wrap { margin-bottom: 2px; }
+.simple .tagline-wrap .tagline { margin-bottom: 0; }
 .sm-acts { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 
 /* ---------- 简洁模式 · mini 形态 ----------
@@ -604,7 +606,7 @@ body.simple-mini .titlebar {
   border-bottom: 1px solid rgba(124, 92, 252, .1);
 }
 body.simple-mini #smMini { background: rgba(124, 92, 252, .14); border-color: rgba(124, 92, 252, .28); color: var(--accent); }
-body.simple-mini .simple { height: auto; padding: 2px 12px 10px; }
+body.simple-mini .simple { height: auto; flex: 0 0 auto; padding: 2px 12px 10px; }
 body.simple-mini .sm-head { padding: 0 0 2px; }
 body.simple-mini .sm-title { display: none; }
 body.simple-mini .sm-tags { display: none; }
@@ -613,7 +615,12 @@ body.simple-mini .sm-file {
   background: #ffffff; border-color: #e2dbff;
   box-shadow: 0 1px 2px rgba(80, 60, 160, .10);
 }
-body.simple-mini .simple .tagline { margin: 6px 0 0; }
+body.simple-mini .simple .tagline-wrap { margin: 6px 0 0; }
+body.simple-mini .simple .tagline { margin: 0; }
+/* mini 窗口高度刚好包住内容：补全列表改成占位展开，窗口随之长高，不会被裁掉 */
+body.simple-mini .tagline-wrap .suggest {
+  position: static; top: auto; margin-top: 6px; max-height: 150px;
+}
 body.simple-mini .simple .tagline input {
   padding: 5px 9px; font-size: 12.5px;
   background: #ffffff; border-color: #dcd4ff;
@@ -809,6 +816,7 @@ body.simple-on .simple { display: flex !important; }
 .suggest .sug span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggest .sug .py { font-size: 10px; color: var(--muted); }
 .suggest .sug b { margin-left: auto; font-size: 10px; font-weight: 600; color: var(--muted); }
+.suggest .sug mark { background: transparent; color: var(--accent); font-weight: 700; }
 
 /* ---------- 活动筛选标签条 ---------- */
 .filterbar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 0 1px 8px; }
