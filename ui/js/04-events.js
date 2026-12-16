@@ -98,7 +98,6 @@ function doSearch() {
   S.searching = true;
   S.truncated = false;
   renderStatus();
-  $('pageSub').textContent = '搜索中…';
   $('rows').innerHTML = '<div class="empty">正在搜索…</div>';
   send({ cmd: 'search', q, raw, withPath: !!S.settings.withPath, oneLayer: !!S.settings.oneLayer, scope });
 }
@@ -181,7 +180,12 @@ function wireEvents() {
   });
 
   document.querySelectorAll('#segFilter .seg-item').forEach((b) => {
-    b.onclick = () => { S.filter = b.dataset.filter; S.page = 1; render(); };
+    b.onclick = () => {
+      S.view = 'files';
+      S.filter = b.dataset.filter;
+      S.page = 1;
+      render();
+    };
   });
 
   $('btnArchive').onclick = () => toggleArchivePop();
@@ -492,7 +496,7 @@ function wireEvents() {
     b.onclick = () => send({ cmd: 'window', action: b.dataset.win });
   });
   $('titlebar').addEventListener('mousedown', (e) => {
-    if (e.button === 0 && !e.target.closest('[data-win]')) send({ cmd: 'window', action: 'drag' });
+    if (e.button === 0 && !e.target.closest('button, [data-win]')) send({ cmd: 'window', action: 'drag' });
   });
 
   document.addEventListener('keydown', (e) => {

@@ -109,6 +109,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   color: #a5a3b3; text-transform: uppercase;
   padding: 14px 8px 6px;
 }
+.nav > .group-title:first-child { padding-top: 6px; }
 .nav-item {
   display: flex; align-items: center; gap: 9px;
   height: 34px; padding: 0 9px;
@@ -179,7 +180,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
 
 /* ---------- 主区域 ---------- */
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; padding-right: 12px; }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; padding: 8px 12px 0 0; }
 .page-head {
   display: flex; align-items: center; justify-content: space-between; gap: 14px;
   padding: 8px 6px 14px 2px; flex-wrap: wrap;
@@ -190,7 +191,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .ph-right { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; justify-content: flex-end; }
 
 /* 搜索栏：位于文件列表正上方 */
-.toolbar { position: relative; display: flex; align-items: center; gap: 10px; padding: 0 4px 12px 2px; flex-wrap: nowrap; }
+.toolbar { position: relative; display: flex; align-items: center; gap: 8px; padding: 0 4px 12px 2px; flex-wrap: nowrap; }
+.toolbar .seg { height: 36px; padding: 3px; flex: 0 0 auto; }
 .toolbar .searchbox { flex: 1 1 auto; min-width: 0; height: 36px; }
 .toolbar .btn { height: 36px; flex: 0 0 auto; }
 .toolbar .btn .count {

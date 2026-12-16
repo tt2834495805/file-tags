@@ -34,15 +34,14 @@ function renderFilterBar() {
 function renderNavCounts() {
   const total = S.files.length;
   const tagged = S.files.filter((f) => f.tags && f.tags.length).length;
-  $('cntAll').textContent = total;
-  $('cntTagged').textContent = tagged;
-  $('cntUntagged').textContent = total - tagged;
-  $('cntTags').textContent = S.tags.length;
-  $('cntArchive').textContent = S.archivePaths.length;
-  $('segAll').textContent = total;
-  $('segTagged').textContent = tagged;
-  $('segUntagged').textContent = total - tagged;
-  document.querySelectorAll('#segFilter .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.filter === S.filter));
+  const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+  set('cntTags', S.tags.length);
+  set('cntArchive', S.archivePaths.length);
+  set('segAll', total);
+  set('segTagged', tagged);
+  set('segUntagged', total - tagged);
+  document.querySelectorAll('#segFilter .seg-item').forEach((b) =>
+    b.classList.toggle('active', S.view === 'files' && b.dataset.filter === S.filter));
   document.querySelectorAll('.nav-item[data-view]').forEach((b) => {
     const sameView = b.dataset.view === S.view;
     const sameFilter = !b.dataset.filter || b.dataset.filter === S.filter;
@@ -51,21 +50,13 @@ function renderNavCounts() {
 }
 
 function renderPageHead() {
-  const title = { files: '文件', tags: '历史标签' }[S.view] || '文件';
-  $('pageTitle').textContent = title;
-  if (S.view === 'files') {
-    const list = visibleFiles();
-    $('pageSub').textContent = list.length
-      ? `${list.length} 项${S.searching ? ' · 搜索中' : S.truncated ? ' · 已达显示上限' : ''}`
-      : (S.searching ? '搜索中…' : '暂无结果');
-  } else {
-    $('pageSub').textContent = `${S.tags.length} 个标签`;
-  }
-  const isFiles = S.view === 'files';
-  $('segFilter').hidden = !isFiles;
-  // 搜索栏一直在：选标签时也能直接输入关键词
-  $('toolbar').hidden = false;
-  $('archiveLbl').textContent = '收藏路径';
+  // 没有独立页头：搜索栏常显，筛选分段与搜索框同行
+  const sf = $('segFilter');
+  if (sf) { sf.hidden = false; sf.style.display = ''; }
+  const tb = $('toolbar');
+  if (tb) tb.hidden = false;
+  const lbl = $('archiveLbl');
+  if (lbl) lbl.textContent = '收藏路径';
 }
 
 function renderRows() {

@@ -42,23 +42,6 @@
       </div>
 
       <nav class="nav">
-        <div class="group-title">文件</div>
-        <button class="nav-item active" data-view="files" data-filter="all">
-          <span class="ni-ico" data-ico="layers"></span>
-          <span class="ni-text">全部文件</span>
-          <span class="count" id="cntAll">0</span>
-        </button>
-        <button class="nav-item" data-view="files" data-filter="tagged">
-          <span class="ni-ico" data-ico="tag"></span>
-          <span class="ni-text">已标记</span>
-          <span class="count" id="cntTagged">0</span>
-        </button>
-        <button class="nav-item" data-view="files" data-filter="untagged">
-          <span class="ni-ico" data-ico="stack"></span>
-          <span class="ni-text">未标记</span>
-          <span class="count" id="cntUntagged">0</span>
-        </button>
-
         <div class="group-title">标签</div>
         <button class="nav-item" data-view="tags">
           <span class="ni-ico" data-ico="hash"></span>
@@ -118,22 +101,13 @@
 
     <!-- 主区域 -->
     <main class="main">
-      <div class="page-head">
-        <div class="ph-left">
-          <h1 id="pageTitle">文件</h1>
-          <span class="sub" id="pageSub">0 项</span>
-        </div>
-        <div class="ph-right">
-          <div class="seg" id="segFilter">
-            <button class="seg-item active" data-filter="all">全部 <b id="segAll">0</b></button>
-            <button class="seg-item" data-filter="tagged"><i class="dot green"></i>已标记 <b id="segTagged">0</b></button>
-            <button class="seg-item" data-filter="untagged"><i class="dot gray"></i>未标记 <b id="segUntagged">0</b></button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 搜索栏：放在文件列表正上方 -->
+      <!-- 搜索栏：放在文件列表正上方；筛选分段在搜索框左侧 -->
       <div class="toolbar" id="toolbar">
+        <div class="seg" id="segFilter">
+          <button class="seg-item active" data-filter="all">全部 <b id="segAll">0</b></button>
+          <button class="seg-item" data-filter="tagged"><i class="dot green"></i>已标记 <b id="segTagged">0</b></button>
+          <button class="seg-item" data-filter="untagged"><i class="dot gray"></i>未标记 <b id="segUntagged">0</b></button>
+        </div>
         <div class="searchbox" id="searchBox">
           <span class="sb-ico" data-ico="search"></span>
           <input id="searchInput" placeholder="搜索文件，Everything 语法，如 *.mp4 或 报告" />
