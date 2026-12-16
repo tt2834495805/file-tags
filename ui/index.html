@@ -33,15 +33,13 @@
   <div class="layout">
     <!-- 侧边栏 -->
     <aside class="sidebar">
-      <div class="brand">
-        <div class="logo"><svg class="ico-tag" viewBox="0 0 134 134" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M0 28 Q0 0 28 0 H72 L134 62 V106 Q134 134 106 134 H28 Q0 134 0 106 Z M29 19 a10.5 10.5 0 1 0 0.01 0 Z"/></svg></div>
-        <div class="brand-text">
-          <div class="brand-name">FileTags</div>
-          <div class="brand-sub">Rust · 本地标签库</div>
-        </div>
-      </div>
-
       <nav class="nav">
+        <div class="seg seg-nav" id="segFilter">
+          <button class="seg-item active" data-filter="all">全部文件 <b id="segAll">0</b></button>
+          <button class="seg-item" data-filter="tagged"><i class="dot green"></i>已标记 <b id="segTagged">0</b></button>
+          <button class="seg-item" data-filter="untagged"><i class="dot gray"></i>未标记 <b id="segUntagged">0</b></button>
+        </div>
+
         <div class="group-title">标签</div>
         <button class="nav-item" data-view="tags">
           <span class="ni-ico" data-ico="hash"></span>
@@ -103,11 +101,6 @@
     <main class="main">
       <!-- 搜索栏：放在文件列表正上方；筛选分段在搜索框左侧 -->
       <div class="toolbar" id="toolbar">
-        <div class="seg" id="segFilter">
-          <button class="seg-item active" data-filter="all">全部 <b id="segAll">0</b></button>
-          <button class="seg-item" data-filter="tagged"><i class="dot green"></i>已标记 <b id="segTagged">0</b></button>
-          <button class="seg-item" data-filter="untagged"><i class="dot gray"></i>未标记 <b id="segUntagged">0</b></button>
-        </div>
         <div class="searchbox" id="searchBox">
           <span class="sb-ico" data-ico="search"></span>
           <input id="searchInput" placeholder="搜索文件，Everything 语法，如 *.mp4 或 报告" />
