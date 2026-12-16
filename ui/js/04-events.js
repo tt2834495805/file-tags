@@ -64,7 +64,27 @@ function splitQueryWords(raw) {
   return words.length >= 2 ? words.map((w) => w.toLowerCase()) : null;
 }
 
-function doSearch() {
+let searchTimer = null;
+let searchComposing = false;
+
+function cancelSearchTimer() {
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+}
+
+/** 即时搜索：停顿一小会儿没继续敲就自动搜；中文输入法组词期间不触发 */
+function scheduleSearch() {
+  cancelSearchTimer();
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    const raw = $('searchInput').value.trim();
+    if (raw === S.query) return;
+    doSearch(false);
+  }, 250);
+}
+
+/** commit=true 表示用户明确提交（回车 / 点搜索 / 点历史），才把关键词记进搜索历史 */
+function doSearch(commit) {
+  cancelSearchTimer();
   const raw = $('searchInput').value.trim();
   const words = splitQueryWords(raw);
   S.searchWords = words || [];
@@ -75,8 +95,12 @@ function doSearch() {
   if (!q) {
     S.files = [];
     bumpFiles();
+    S.scope = '';
     S.searching = false;
     S.truncated = false;
+    S.searchWaiting = true;
+    // 通知后端作废还在跑的旧搜索，免得旧结果晚到把空列表又填回来
+    send({ cmd: 'search', q: '' });
     send({ cmd: 'watch_dirs', dirs: [] });
     render();
     return;
@@ -97,9 +121,16 @@ function doSearch() {
   S.multi.clear();
   S.searching = true;
   S.truncated = false;
+  S.searchWaiting = true;
   renderStatus();
   $('rows').innerHTML = '<div class="empty">正在搜索…</div>';
-  send({ cmd: 'search', q, raw, withPath: !!S.settings.withPath, oneLayer: !!S.settings.oneLayer, scope });
+  send({
+    cmd: 'search', q,
+    raw: commit === false ? '' : raw,
+    withPath: !!S.settings.withPath,
+    oneLayer: !!S.settings.oneLayer,
+    scope,
+  });
 }
 
 /** 把当前展示结果所在的目录交给后端监听：外部增删改 → 自动重搜刷新列表 */
@@ -198,17 +229,29 @@ function wireEvents() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleArchivePop(false); });
 
-  $('btnSearch').onclick = () => { toggleSearchHist(false); doSearch(); };
-  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.searchWords = []; S.searching = false; S.files = []; bumpFiles(); S.current = null; S.multi.clear(); toggleSearchHist(false); render(); };
-  $('btnRescan').onclick = doSearch;
-  $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { toggleSearchHist(false); doSearch(); } });
-  // 搜索历史：聚焦或输入时在搜索框下方展示最近搜索词
+  $('btnSearch').onclick = () => { cancelSearchTimer(); toggleSearchHist(false); doSearch(true); };
+  $('btnClear').onclick = () => {
+    cancelSearchTimer();
+    $('searchInput').value = '';
+    S.current = null;
+    S.multi.clear();
+    toggleSearchHist(false);
+    doSearch(true);
+  };
+  $('btnRescan').onclick = () => doSearch(true);
+  $('searchInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { cancelSearchTimer(); toggleSearchHist(false); doSearch(true); }
+  });
+  $('searchInput').addEventListener('compositionstart', () => { searchComposing = true; cancelSearchTimer(); });
+  $('searchInput').addEventListener('compositionend', () => { searchComposing = false; scheduleSearch(); });
+  // 搜索历史：聚焦时展示最近搜索词；输入时即时搜索 + 同步过滤历史
   $('searchInput').addEventListener('focus', () => {
     if ((S.searchHistory || []).length) toggleSearchHist(true);
   });
   $('searchInput').addEventListener('input', () => {
     if (!$('searchHistPop').hidden) renderSearchHist();
     else if ((S.searchHistory || []).length) toggleSearchHist(true);
+    if (!searchComposing) scheduleSearch();
   });
   // 点搜索历史面板外面就收起
   document.addEventListener('click', (e) => {

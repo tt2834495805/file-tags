@@ -26,6 +26,8 @@ const S = {
   port: 0,
   watching: false,
   searching: false,     // 流式结果还没收完
+  searchSeq: 0,         // 已接受的后端搜索代号，旧代号的回包直接丢弃
+  searchWaiting: false, // 刚发起搜索，还没收到新代号的第一条回包
   truncated: false,     // 命中了后端上限
   source: '',           // 选中项来源：资源管理器 / Arke
   detailMode: 'none',

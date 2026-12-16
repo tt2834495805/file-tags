@@ -708,6 +708,22 @@ body.simple-on .simple { display: flex !important; }
   text-align: center; cursor: pointer;
 }
 .preview .pv-tog:hover { background: rgba(255, 255, 255, .32); }
+.preview .pv-mute, .sm-pv .pv-mute {
+  flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 0;
+  border-radius: 6px; background: rgba(255, 255, 255, .18); color: #fff; cursor: pointer;
+}
+.preview .pv-mute { width: 21px; height: 21px; }
+.sm-pv .pv-mute { width: 20px; height: 20px; }
+.preview .pv-mute:hover, .sm-pv .pv-mute:hover { background: rgba(255, 255, 255, .32); }
+.pv-mute .pm-x { display: none; }
+.pv-mute.off .pm-w1, .pv-mute.off .pm-w2 { display: none; }
+.pv-mute.off .pm-x { display: block; }
+.preview .pv-vol, .sm-pv .pv-vol {
+  flex: 0 0 auto; height: 14px; margin: 0; padding: 0;
+  accent-color: #fff; cursor: pointer;
+}
+.preview .pv-vol { width: 54px; }
+.sm-pv .pv-vol { width: 40px; }
 .preview .pv-time {
   flex: 0 0 auto; font-size: 10px; color: #fff; opacity: .88;
   font-variant-numeric: tabular-nums; letter-spacing: .01em;
@@ -925,6 +941,13 @@ body.resizing-col iframe, body.resizing-col * { user-select: none !important; }
 
 /* ---------- 文本 / Markdown 预览 ---------- */
 .preview.text, .preview.md { background: #fbfbfd; border: 1px solid #e6e4ef; }
+.preview.on.text, .preview.on.md { display: flex; flex-direction: column; }
+.preview.on.text .pv-text, .preview.on.md .pv-md { flex: 1 1 auto; min-height: 0; height: auto; }
+.pv-trunc {
+  flex: 0 0 auto; padding: 4px 10px; font-size: 10.5px; line-height: 1.45;
+  color: #8a5a00; background: #fff6dd; border-bottom: 1px solid #f0dfb4;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .preview .pv-text {
   margin: 0; padding: 8px 10px; width: 100%; height: 100%; overflow: auto;
   font: 11.5px/1.55 Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
@@ -961,6 +984,10 @@ body.resizing-col iframe, body.resizing-col * { user-select: none !important; }
   user-select: text;
 }
 #viewText[hidden] { display: none !important; }
+#viewText .pv-trunc {
+  margin: -14px -16px 10px; padding: 6px 16px;
+  color: #f3d18a; background: #2c2413; border-bottom: 1px solid #44361c;
+}
 #viewText .pv-text-wrap {
   margin: 0; white-space: pre-wrap; word-break: break-word;
   font: 12.5px/1.7 Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
@@ -1025,7 +1052,8 @@ body.resizing-col iframe, body.resizing-col * { user-select: none !important; }
 .sm-pv[hidden] { display: none !important; }
 .sm-pv.image { cursor: default; }
 .sm-pv img, .sm-pv > video { width: 100%; height: 100%; object-fit: contain; background: #0d0d12; display: block; }
-.sm-pv.text, .sm-pv.md { background: var(--panel); cursor: default; }
+.sm-pv.text, .sm-pv.md { background: var(--panel); cursor: default; display: flex; flex-direction: column; }
+.sm-pv.text .pv-text, .sm-pv.md .pv-md { flex: 1 1 auto; min-height: 0; }
 .sm-pv .pv-text { margin: 0; padding: 9px 11px; height: 100%; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.55; color: var(--text-2); }
 .sm-pv .pv-md { padding: 9px 11px; height: 100%; overflow: auto; font-size: 11.5px; line-height: 1.55; color: var(--text); }
 .sm-pv-empty { height: 100%; display: grid; place-items: center; padding: 10px; color: var(--muted); font-size: 11.5px; text-align: center; }

@@ -11,6 +11,17 @@ function scheduleSearchRender() {
   }, 120);
 }
 
+/** 搜索回包按后端搜索代号（seq）过滤：旧请求的慢回包不能覆盖新请求的结果 */
+function acceptSearchMsg(msg) {
+  const seq = Number(msg.seq || 0);
+  if (!seq) return true;
+  if (seq < (S.searchSeq || 0)) return false;
+  if (seq === (S.searchSeq || 0) && S.searchWaiting) return false;
+  S.searchSeq = seq;
+  S.searchWaiting = false;
+  return true;
+}
+
 window.__ft_receive = function (raw) {
   let msg;
   try { msg = typeof raw === 'string' ? JSON.parse(raw) : raw; }
@@ -18,6 +29,7 @@ window.__ft_receive = function (raw) {
   switch (msg.type) {
     case 'state': applyState(msg); break;
     case 'search':
+      if (!acceptSearchMsg(msg)) break;
       if (S.view === 'files' && !document.querySelector('.list-card .tbody')) rebuildViewsIfNeeded();
       S.files = msg.items || [];
       bumpFiles();
@@ -29,6 +41,7 @@ window.__ft_receive = function (raw) {
       break;
     /* 流式结果：第一批到就把旧列表清掉，后面几批往里追加 */
     case 'search_chunk':
+      if (!acceptSearchMsg(msg)) break;
       if (S.view === 'files' && !document.querySelector('.list-card .tbody')) rebuildViewsIfNeeded();
       if (msg.first) {
         S.files = [];
@@ -43,6 +56,7 @@ window.__ft_receive = function (raw) {
       }
       break;
     case 'search_done':
+      if (!acceptSearchMsg(msg)) break;
       S.searching = false;
       S.truncated = !!msg.truncated;
       // 自动重搜完成后只保留仍存在的勾选项

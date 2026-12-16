@@ -958,14 +958,19 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 .trim()
                 .to_string();
             if q.is_empty() {
-                // 清空搜索：停掉目录监听，别让后台自动重搜把列表又填回来
+                // 清空搜索：停掉目录监听，别让后台自动重搜把列表又填回来；
+                // 同时推进搜索代号，把还在跑的旧搜索彻底作废
+                let gen = SEARCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
                 if let Ok(mut st) = state.lock() {
                     st.last_search = None;
                     if let Some(tx) = &st.watch_tx {
                         let _ = tx.send(Vec::new());
                     }
                 }
-                emit(proxy, json!({"type": "search", "items": [], "total": 0}));
+                emit(
+                    proxy,
+                    json!({"type": "search", "seq": gen, "items": [], "total": 0}),
+                );
                 return;
             }
             if let Ok(mut st) = state.lock() {
@@ -2125,7 +2130,9 @@ pub(crate) fn file_json(path: &str) -> Value {
     })
 }
 
-fn preview_json(path: &str, size: u64) -> Value {
+const TEXT_PREVIEW_BYTES: usize = 512 * 1024;
+
+fn preview_json(path: &str, _size: u64) -> Value {
     let ext = Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -2136,18 +2143,16 @@ fn preview_json(path: &str, size: u64) -> Value {
         match ext.as_str() {
             "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "avif" | "ico" => "image",
             "txt" | "log" | "md" | "json" | "xml" | "csv" | "ini" | "bat" | "cmd" | "rs" | "js"
-            | "css" | "html" | "py" | "java" | "toml" | "yml" | "yaml" => {
-                if size > 3 * 1024 * 1024 {
-                    "none"
-                } else {
-                    "text"
-                }
-            }
+            | "css" | "html" | "py" | "java" | "toml" | "yml" | "yaml" => "text",
             _ => "none",
         }
     };
     if kind == "none" {
         json!({"kind": "none", "url": Value::Null, "ext": ext})
+    } else if kind == "text" {
+        // 文本只让预览服务发前 512KB，再由前端按行数/字符数截断并提示「已截断」
+        let url = format!("{}&max={}", media::url_for(path), TEXT_PREVIEW_BYTES);
+        json!({"kind": kind, "url": url, "ext": ext})
     } else {
         json!({"kind": kind, "url": media::url_for(path), "ext": ext})
     }
@@ -2176,6 +2181,17 @@ fn quick_item(path: &str) -> Value {
 
 /// 每次搜索递增；旧搜索的回调发现代号变了就自行停车，避免把旧结果灌到新列表里。
 static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
+/// 检查代号 + 发消息要原子：否则旧线程刚检查完代号，新线程先发了一批，旧消息会插进去
+static SEARCH_EMIT_LOCK: Mutex<()> = Mutex::new(());
+
+fn search_emit(proxy: &EventLoopProxy<UserEvent>, gen: u64, value: Value) {
+    let guard = SEARCH_EMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if SEARCH_GEN.load(Ordering::SeqCst) != gen {
+        return;
+    }
+    emit(proxy, value);
+    drop(guard);
+}
 
 fn do_search(
     q: String,
@@ -2191,10 +2207,12 @@ fn do_search(
         let es = match es {
             Some(e) => e,
             None => {
-                emit(
+                search_emit(
                     &proxy,
+                    gen,
                     json!({
                         "type": "search",
+                        "seq": gen,
                         "items": [],
                         "total": 0,
                         "error": "没找到 es.exe，请把它放到程序目录或加入 PATH"
@@ -2223,25 +2241,28 @@ fn do_search(
                 return false;
             }
             let items: Vec<Value> = batch.iter().map(|p| quick_item(p)).collect();
-            emit(
+            search_emit(
                 &proxy,
-                json!({"type": "search_chunk", "first": first, "items": items}),
+                gen,
+                json!({"type": "search_chunk", "seq": gen, "first": first, "items": items}),
             );
             first = false;
-            true
+            SEARCH_GEN.load(Ordering::SeqCst) == gen
         });
 
         if SEARCH_GEN.load(Ordering::SeqCst) != gen {
             return;
         }
         match res {
-            Ok(n) => emit(
+            Ok(n) => search_emit(
                 &proxy,
-                json!({"type": "search_done", "total": n, "truncated": n >= 20000}),
+                gen,
+                json!({"type": "search_done", "seq": gen, "total": n, "truncated": n >= 20000}),
             ),
-            Err(e) => emit(
+            Err(e) => search_emit(
                 &proxy,
-                json!({"type": "search", "items": [], "total": 0, "error": e}),
+                gen,
+                json!({"type": "search", "seq": gen, "items": [], "total": 0, "error": e}),
             ),
         }
     });

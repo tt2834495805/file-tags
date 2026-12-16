@@ -79,6 +79,11 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         .lines()
         .find(|l| l.to_ascii_lowercase().starts_with("range:"))
         .and_then(|l| l.split_once('=').map(|x| x.1.trim().to_string()));
+    // 文本预览只需要开头一段：?max=字节数 直接截断返回，同时带 Content-Range 告诉前端文件总大小
+    let cap = param(query, "max")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0);
+    let ranged = range.is_some() || cap.is_some();
 
     let mut file = File::open(path)?;
     let (start, end) = match range.as_deref().and_then(parse_range) {
@@ -87,15 +92,24 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let end = e.unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1));
             (start, end)
         }
-        None => (0, total.saturating_sub(1)),
+        None => (
+            0,
+            cap.map(|c| c.saturating_sub(1))
+                .unwrap_or(total.saturating_sub(1))
+                .min(total.saturating_sub(1)),
+        ),
+    };
+    let end = match cap {
+        Some(c) => end.min(start.saturating_add(c.saturating_sub(1))),
+        None => end,
     };
     let len = if total == 0 { 0 } else { end - start + 1 };
 
     let mut writer = BufWriter::new(&mut stream);
-    if range.is_some() {
+    if ranged {
         write!(
             writer,
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
             ctype, len, start, end, total
         )?;
     } else {

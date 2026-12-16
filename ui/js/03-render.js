@@ -439,7 +439,43 @@ function T(path) {
   return S.tcache[path];
 }
 
-/** 取文本内容（带缓存）；cb 收 undefined 表示加载失败 */
+/* 大文本预览上限：预览服务只发前 512KB，前端再按行数 / 字符数截断，避免超大日志卡住渲染 */
+const PREVIEW_TEXT_BYTES = 512 * 1024;
+const PREVIEW_TEXT_LINES = 2000;
+const PREVIEW_TEXT_MAX = 200000;
+
+/** 截断文本并给出「已截断」提示；totalBytes 是服务端返回的文件总大小 */
+function cutPreviewText(raw, totalBytes, receivedBytes) {
+  const bytesCut = totalBytes > 0 && totalBytes > receivedBytes;
+  let text = raw.replace(/\r\n?/g, '\n');
+  let cutLine = false;
+  let cutChar = false;
+  const lines = text.split('\n');
+  if (lines.length > PREVIEW_TEXT_LINES) {
+    text = lines.slice(0, PREVIEW_TEXT_LINES).join('\n');
+    cutLine = true;
+  }
+  if (text.length > PREVIEW_TEXT_MAX) {
+    text = text.slice(0, PREVIEW_TEXT_MAX);
+    cutChar = true;
+  }
+  const truncated = bytesCut || cutLine || cutChar;
+  let note = '';
+  if (truncated) {
+    let scope;
+    if (cutChar) scope = `仅预览前 ${PREVIEW_TEXT_MAX / 10000} 万字符`;
+    else if (cutLine) scope = `仅预览前 ${PREVIEW_TEXT_LINES} 行`;
+    else scope = `仅预览前 ${Math.round(PREVIEW_TEXT_BYTES / 1024)} KB`;
+    note = `已截断：${scope}${totalBytes > 0 ? `（文件共 ${fmtSize(totalBytes)}）` : ''}`;
+  }
+  return { text, note, truncated };
+}
+
+function truncBanner(note) {
+  return note ? `<div class="pv-trunc">${esc(note)}</div>` : '';
+}
+
+/** 取文本内容（带缓存）；cb 收 null 表示加载失败 */
 function ensureText(path, pv, cb) {
   const c = T(path);
   if (c.text !== undefined) { cb(c.text); return; }
@@ -447,12 +483,24 @@ function ensureText(path, pv, cb) {
   if (c.loading) { setTimeout(() => ensureText(path, pv, cb), 60); return; }
   c.loading = true;
   fetch(pv.url)
-    .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
-    .then((t) => { c.text = t; c.loading = false; cb(t); })
+    .then((r) => {
+      if (!r.ok && r.status !== 206) throw new Error('http ' + r.status);
+      const cr = r.headers.get('Content-Range') || '';
+      const m = cr.match(/\/(\d+)\s*$/);
+      const total = m ? Number(m[1]) : 0;
+      return r.arrayBuffer().then((buf) => {
+        const bytes = new Uint8Array(buf);
+        // 512KB 边界可能切断一个多字节字符，去掉末尾的替换符
+        const raw = new TextDecoder('utf-8').decode(bytes).replace(/\uFFFD+$/, '');
+        const shaped = cutPreviewText(raw, total, bytes.length);
+        c.text = shaped.text;
+        c.note = shaped.note;
+        c.loading = false;
+        cb(c.text);
+      });
+    })
     .catch(() => { c.loading = false; c.error = true; cb(null); });
 }
-
-const PREVIEW_TEXT_MAX = 60000;
 
 function renderTextPreview(box, path, pv) {
   ensureText(path, pv, (t) => {
@@ -462,13 +510,12 @@ function renderTextPreview(box, path, pv) {
       box.innerHTML = `<div class="pv-note-light">无法读取文本预览，点右侧「打开」用系统程序查看</div>`;
       return;
     }
-    const cut = t.length > PREVIEW_TEXT_MAX;
-    const body = cut ? t.slice(0, PREVIEW_TEXT_MAX) : t;
+    const note = T(path).note || '';
     if (pv.ext === 'md') {
-      box.innerHTML = `<div class="pv-md">${renderMarkdown(body)}</div>`;
+      box.innerHTML = truncBanner(note) + `<div class="pv-md">${renderMarkdown(t)}</div>`;
     } else {
-      box.innerHTML = `<pre class="pv-text"></pre>`;
-      box.querySelector('.pv-text').textContent = body + (cut ? '\n…（内容过长，仅预览前 6 万字符）' : '');
+      box.innerHTML = truncBanner(note) + `<pre class="pv-text"></pre>`;
+      box.querySelector('.pv-text').textContent = t;
     }
   });
 }
@@ -568,13 +615,15 @@ function playInline() {
     + `<span class="pv-time">--:--</span>`
     + `<div class="pv-track"><i class="pv-buf"></i><i class="pv-fill"></i><i class="pv-knob"></i>`
     + `<span class="pv-hint" hidden></span></div>`
+    + `<button class="pv-mute" title="静音 / 取消静音"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 6h2.2L7.5 3.6v8.8L4.7 10H2.5z" fill="currentColor"/><path class="pm-w1" d="M9.8 6.2a2.6 2.6 0 0 1 0 3.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path class="pm-w2" d="M11.6 4.6a4.7 4.7 0 0 1 0 6.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path class="pm-x" d="M9.7 6.3l3 3.4M12.7 6.3l-3 3.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>`
+    + `<input class="pv-vol" type="range" min="0" max="1" step="0.05" title="音量" />`
     + `</div>`
     + `<button class="pv-stop" title="停止，回到首帧">×</button>`;
   const v = box.querySelector('video');
   box.querySelector('.pv-stop').onclick = stopInline;
   PL = { path: f.path, base: 0, dur: 0, live: false, dragging: false };
-  bindCtl(box, v);
   bindVideoMem(f.path, v);
+  bindCtl(box, v);
   const resumeSec = getVideoPos(f.path);
 
   // 已经换过容器 / 整片转完过：成品能随意拖，交给原生控制条
@@ -646,6 +695,35 @@ function bindCtl(box, v) {
   const buf = ctl.querySelector('.pv-buf');
   const knob = ctl.querySelector('.pv-knob');
   const hint = ctl.querySelector('.pv-hint');
+  const mute = ctl.querySelector('.pv-mute');
+  const vol = ctl.querySelector('.pv-vol');
+
+  // 音量 / 静音按钮与滑块：状态由 bindVideoMem 的 volumechange 统一写进 store.json
+  const paintVol = () => {
+    if (mute) {
+      mute.classList.toggle('off', !!v.muted);
+      mute.title = v.muted ? '取消静音' : '静音';
+    }
+    if (vol) vol.value = v.muted ? 0 : (isFinite(v.volume) ? v.volume : 1);
+  };
+  if (mute) mute.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (v.muted) {
+      v.muted = false;
+      if (!(v.volume > 0.001)) v.volume = (+S.vmem.vol > 0.001 ? +S.vmem.vol : 0.8);
+    } else {
+      v.muted = true;
+    }
+    paintVol();
+  });
+  if (vol) vol.addEventListener('input', () => {
+    const x = Math.max(0, Math.min(1, +vol.value || 0));
+    v.volume = x;
+    v.muted = x <= 0.001;
+    paintVol();
+  });
+  v.addEventListener('volumechange', paintVol);
+  paintVol();
 
   PL.paint = () => {
     if (!PL || !v) return;
@@ -912,10 +990,11 @@ function openView() {
     ensureText(path, f.preview, (t) => {
       if ($('viewLayer').hidden || $('viewLayer').dataset.path !== path) return;
       if (t == null) { txt.innerHTML = `<div class="pv-note-light">无法读取这个文本文件</div>`; return; }
-      if (md) txt.innerHTML = renderMarkdown(t.slice(0, 400000));
+      const note = T(path).note || '';
+      if (md) txt.innerHTML = truncBanner(note) + renderMarkdown(t);
       else {
-        txt.innerHTML = `<pre class="pv-text-wrap"></pre>`;
-        txt.querySelector('.pv-text-wrap').textContent = t.slice(0, 400000);
+        txt.innerHTML = truncBanner(note) + `<pre class="pv-text-wrap"></pre>`;
+        txt.querySelector('.pv-text-wrap').textContent = t;
       }
     });
     $('viewTip').textContent = md
@@ -941,7 +1020,7 @@ function canLayerPreview(f) {
   const dot = name.lastIndexOf('.');
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
   if (PV_IMG_EXT.includes(ext)) return true;
-  if (PV_TXT_EXT.includes(ext)) return !(f.size > 3 * 1024 * 1024);
+  if (PV_TXT_EXT.includes(ext)) return true;
   return false;
 }
 
@@ -1083,12 +1162,11 @@ function renderSimplePreview(forceAuto) {
     ensureText(path, pv, (t) => {
       if (!S.current || S.current.path !== path || box.hidden || box.dataset.mode === 'playing') return;
       if (t == null) { box.innerHTML = `<div class="sm-pv-empty">无法读取文本预览</div>`; return; }
-      const cut = t.length > 8000;
-      const body = cut ? t.slice(0, 8000) : t;
-      if (pv.ext === 'md') box.innerHTML = `<div class="pv-md">${renderMarkdown(body)}</div>`;
+      const note = T(path).note || '';
+      if (pv.ext === 'md') box.innerHTML = truncBanner(note) + `<div class="pv-md">${renderMarkdown(t)}</div>`;
       else {
-        box.innerHTML = `<pre class="pv-text"></pre>`;
-        box.querySelector('.pv-text').textContent = body + (cut ? '\n…（内容过长，仅预览前 8000 字符）' : '');
+        box.innerHTML = truncBanner(note) + `<pre class="pv-text"></pre>`;
+        box.querySelector('.pv-text').textContent = t;
       }
       box.scrollTop = 0;
     });
