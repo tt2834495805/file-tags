@@ -75,6 +75,7 @@ function doSearch() {
   if (S.view !== 'files') { S.view = 'files'; render(); }
   if (!q) {
     S.files = [];
+    bumpFiles();
     S.searching = false;
     S.truncated = false;
     send({ cmd: 'watch_dirs', dirs: [] });
@@ -92,6 +93,7 @@ function doSearch() {
   S.scope = scope;
   // 立刻清掉上一轮结果：否则这次 0 条时会继续显示旧的列表，看着像没搜
   S.files = [];
+  bumpFiles();
   S.page = 1;
   S.multi.clear();
   S.searching = true;
@@ -194,7 +196,7 @@ function wireEvents() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleArchivePop(false); });
 
   $('btnSearch').onclick = () => { toggleSearchHist(false); doSearch(); };
-  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.searchWords = []; S.searching = false; S.files = []; S.current = null; S.multi.clear(); toggleSearchHist(false); render(); };
+  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.searchWords = []; S.searching = false; S.files = []; bumpFiles(); S.current = null; S.multi.clear(); toggleSearchHist(false); render(); };
   $('btnRescan').onclick = doSearch;
   $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { toggleSearchHist(false); doSearch(); } });
   // 搜索历史：聚焦或输入时在搜索框下方展示最近搜索词
@@ -214,14 +216,8 @@ function wireEvents() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleSearchHist(false); });
 
-  $('btnExport').onclick = () => {
-    const files = S.files
-      .filter((f) => f.tags && f.tags.length)
-      .slice(0, 5000)
-      .map((f) => ({ path: f.path, name: f.name, tags: f.tags }));
-    send({ cmd: 'export_backup', files });
-  };
-  $('btnImport').onclick = () => send({ cmd: 'import_backup' });
+  $('btnExport').onclick = () => openExportModal();
+  $('btnImport').onclick = () => openImportModal();
   $('btnCtxMenu').onclick = () => send({ cmd: 'ctx_menu', on: !S.ctxMenu });
 
   $('rows').addEventListener('click', (e) => {
@@ -510,6 +506,7 @@ function wireEvents() {
   $('btnSettings') && ($('btnSettings').onclick = () => send({ cmd: 'toggle', key: 'withPath' }));
   $('btnWithPath').onclick = () => send({ cmd: 'toggle', key: 'withPath' });
   $('btnOneLayer').onclick = () => send({ cmd: 'toggle', key: 'oneLayer' });
+  if (typeof wireExtras === 'function') wireExtras();
 }
 
 function rebuildViewsIfNeeded() {

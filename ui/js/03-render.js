@@ -3,6 +3,7 @@ function render() {
   renderNavCounts();
   renderPageHead();
   renderFilterBar();
+  if (typeof renderBatchBar === 'function') renderBatchBar();
   if (S.view === 'files') { rebuildViewsIfNeeded(); renderRows(); }
   else if (S.view === 'tags') renderTagView();
   renderArchivePop();
@@ -75,37 +76,50 @@ function renderRows() {
   const slice = list.slice(start, start + S.size);
   const box = $('rows');
 
-  if (!slice.length) {
-    const filtered = !!(S.query || (S.filterTags && S.filterTags.length));
-    box.innerHTML = S.searching
-      ? `<div class="empty">正在搜索…</div>`
-      : filtered
-        ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
-        : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
+  // 行内容签名：路径 + 标签 + 查询词。没变就只补选中 / 勾选状态，不重建整表 DOM
+  let sig = '';
+  for (let i = 0; i < slice.length; i++) {
+    const f = slice[i];
+    sig += f.path + '\u0002' + (f.tags || []).join('\u0001') + '\u0003';
+  }
+  sig = S.query + '\u0004' + (S.searching ? '1' : '0') + '\u0004' + slice.length + '\u0004' + sig;
+
+  if (slice.length && sig === box.dataset.sig) {
+    patchRowStates(box, slice);
   } else {
-    box.innerHTML = slice.map((f) => {
-      const kind = kindOf(f.name);
-      const tags = (f.tags || []);
-      const shown = tags.slice(0, 3).map((t) => `<span class="tag-mini">${esc(t)}</span>`).join('');
-      const more = tags.length > 3 ? `<span class="more">+${tags.length - 3}</span>` : '';
-      const isCur = S.current && S.current.path === f.path ? ' current' : '';
-      const checked = S.multi.has(f.path) ? ' checked' : '';
-      return `<div class="row${isCur}" data-path="${esc(f.path)}">
-        <div class="check"><input type="checkbox" data-check="${esc(f.path)}"${checked} /></div>
-        <div class="file-cell">
-          <div class="ftile ${kind}">${icon(kind === 'file' ? 'file' : kind)}</div>
-          <div class="fname" title="${esc(f.path)}">${highlight(f.name, S.query)}</div>
-        </div>
-        <div class="tags">${shown}${more}</div>
-        <div class="cell-dim">${fmtSize(f.size)}</div>
-        <div class="cell-muted">${fmtTime(f.modified)}</div>
-        <div class="ops-cell">
-          <button class="op-btn open" data-op="open" title="打开">${icon('play')}</button>
-          <button class="op-btn reveal" data-op="reveal" title="在资源管理器中显示">${icon('folder-open')}</button>
-          <button class="op-btn del" data-op="strip" title="清空标签">${icon('trash')}</button>
-        </div>
-      </div>`;
-    }).join('');
+    box.dataset.sig = sig;
+    if (!slice.length) {
+      const filtered = !!(S.query || (S.filterTags && S.filterTags.length));
+      box.innerHTML = S.searching
+        ? `<div class="empty">正在搜索…</div>`
+        : filtered
+          ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
+          : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
+    } else {
+      box.innerHTML = slice.map((f) => {
+        const kind = kindOf(f.name);
+        const tags = (f.tags || []);
+        const shown = tags.slice(0, 3).map((t) => `<span class="tag-mini">${esc(t)}</span>`).join('');
+        const more = tags.length > 3 ? `<span class="more">+${tags.length - 3}</span>` : '';
+        const isCur = S.current && S.current.path === f.path ? ' current' : '';
+        const checked = S.multi.has(f.path) ? ' checked' : '';
+        return `<div class="row${isCur}" data-path="${esc(f.path)}">
+          <div class="check"><input type="checkbox" data-check="${esc(f.path)}"${checked} /></div>
+          <div class="file-cell">
+            <div class="ftile ${kind}">${icon(kind === 'file' ? 'file' : kind)}</div>
+            <div class="fname" title="${esc(f.path)}">${highlight(f.name, S.query)}</div>
+          </div>
+          <div class="tags">${shown}${more}</div>
+          <div class="cell-dim">${fmtSize(f.size)}</div>
+          <div class="cell-muted">${fmtTime(f.modified)}</div>
+          <div class="ops-cell">
+            <button class="op-btn open" data-op="open" title="打开">${icon('play')}</button>
+            <button class="op-btn reveal" data-op="reveal" title="在资源管理器中显示">${icon('folder-open')}</button>
+            <button class="op-btn del" data-op="strip" title="清空标签">${icon('trash')}</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
   }
 
   $('pgInfo').textContent = `共 ${list.length} 项${S.multi.size ? ` · 已选 ${S.multi.size}` : ''}`;
@@ -119,6 +133,23 @@ function renderRows() {
     const ico = th.querySelector('.sort-ico');
     if (ico) ico.textContent = th.dataset.sort === S.sort.key ? (S.sort.dir > 0 ? '↑' : '↓') : '';
   });
+}
+
+/** 行内容没变时只同步「当前行 / 勾选」两个状态，避免整表 innerHTML 重建 */
+function patchRowStates(box, slice) {
+  const rows = box.children;
+  for (let i = 0; i < slice.length; i++) {
+    const f = slice[i];
+    const el = rows[i];
+    if (!el || !el.classList || !el.classList.contains('row')) continue;
+    const cur = !!(S.current && S.current.path === f.path);
+    if (el.classList.contains('current') !== cur) el.classList.toggle('current', cur);
+    const cb = el.querySelector('input[data-check]');
+    if (cb) {
+      const on = S.multi.has(f.path);
+      if (cb.checked !== on) cb.checked = on;
+    }
+  }
 }
 
 /** 高亮命中：多词逐个匹配（大小写不敏感），Everything 语法字符当普通文本不参与高亮 */
@@ -287,14 +318,14 @@ function renderDetail() {
   $('nameInput').parentElement.style.display = batch ? 'none' : '';
   $('btnReveal').style.display = batch ? 'none' : '';
   $('btnOpen').style.display = batch ? 'none' : '';
-  if (batch) $('preview').className = 'preview';
+  if (batch) { $('preview').className = 'preview'; $('previewWrap').classList.remove('has-pv'); }
 
   if (!batch) {
     // 换文件时若正在内嵌播放，先停下再重建预览
     if ($('preview').dataset.mode === 'playing' && $('preview').dataset.path !== file.path) stopInline();
     $('nameInput').value = file.name;
     if (S.settings.openPreview && file.preview) renderPreview(file.preview);
-    else $('preview').className = 'preview';
+    else { $('preview').className = 'preview'; $('previewWrap').classList.remove('has-pv'); }
   }
 
   const tagsBox = $('fileTags');
@@ -307,16 +338,29 @@ function renderDetail() {
     ).join('') || '<span class="cell-muted">暂无标签</span>';
   }
 
-  $('fixedTags').innerHTML = S.fixedTags.map((t) => `<span class="chip ghost" data-add-tag="${esc(t)}">${esc(t)}</span>`).join('')
-    + `<span class="chip ghost" data-add-tag="__today__">日期</span>`;
+  // 固定标签只随 S.fixedTags 变化；字母排只随首字母变化；历史标签只随标签列表变化。
+  // 每次渲染都重建几百个 chip 的 innerHTML 是之前列表卡顿的主要来源之一。
+  const fixedSig = (S.fixedTags || []).join('\u0001');
+  if ($('fixedTags').dataset.sig !== fixedSig) {
+    $('fixedTags').dataset.sig = fixedSig;
+    $('fixedTags').innerHTML = S.fixedTags.map((t) => `<span class="chip ghost" data-add-tag="${esc(t)}">${esc(t)}</span>`).join('')
+      + `<span class="chip ghost" data-add-tag="__today__">日期</span>`;
+  }
 
-  const letters = '*ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) =>
-    `<button class="letter${l === S.head ? ' active' : ''}" data-letter="${l}">${l}</button>`).join('');
-  $('letters').innerHTML = letters;
+  const lettersSig = S.head || '*';
+  if ($('letters').dataset.sig !== lettersSig) {
+    $('letters').dataset.sig = lettersSig;
+    $('letters').innerHTML = '*ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) =>
+      `<button class="letter${l === S.head ? ' active' : ''}" data-letter="${l}">${l}</button>`).join('');
+  }
 
-  $('historyTags').innerHTML = S.tags.map(([t, n, py]) =>
-    `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}">${esc(t)}<b>${n}</b></span>`).join('')
-    || '<span class="cell-muted">暂无历史标签</span>';
+  const histSig = (S.tagsRev || 0) + '|' + (S.head || '*') + '|' + (S.tags || []).length;
+  if ($('historyTags').dataset.sig !== histSig) {
+    $('historyTags').dataset.sig = histSig;
+    $('historyTags').innerHTML = S.tags.map(([t, n, py]) =>
+      `<span class="chip" data-add-tag="${esc(t)}" data-tag="${esc(t)}" data-py="${esc(py || '')}">${esc(t)}<b>${n}</b></span>`).join('')
+      || '<span class="cell-muted">暂无历史标签</span>';
+  }
 
   renderSwitches();
 }
@@ -328,20 +372,28 @@ function renderSwitches() {
   $('swPreview').checked = !!S.settings.openPreview;
 }
 
+/** 切换预览块的显示状态，并同步高度拖拽条（只有预览在显示时才露出） */
+function setPreviewShown(box, on, cls) {
+  box.className = 'preview' + (on ? ' on' + (cls ? ' ' + cls : '') : '');
+  const wrap = $('previewWrap');
+  if (wrap) wrap.classList.toggle('has-pv', !!on);
+  if (!on) box.innerHTML = '';
+}
+
 function renderPreview(pv) {
   const box = $('preview');
   // 正在内嵌播放时不重建，否则一打标签视频就断了
   if (box.dataset.mode === 'playing') return;
-  if (!pv || !pv.url) { box.className = 'preview'; box.innerHTML = ''; return; }
+  if (!pv || !pv.url) { setPreviewShown(box, false); return; }
   if (pv.kind === 'image') {
-    box.className = 'preview on';
+    setPreviewShown(box, true, 'image');
     box.title = '点击放大查看';
     box.innerHTML = `<img src="${pv.url}" alt="" />`;
   } else if (pv.kind === 'video') {
     // 缩略图不放控制条，点一下在详情卡片上直接播
     const path = (S.current && S.current.path) || '';
     const c = V(path);
-    box.className = 'preview on';
+    setPreviewShown(box, true, '');
     box.title = '点击在程序内播放';
     const cover = `<div class="pv-play"><i>▶</i></div><span class="pv-badge">点击播放</span>`;
     if (c.thumb) {
@@ -351,11 +403,103 @@ function renderPreview(pv) {
       box.innerHTML = `<video src="${pv.url}" muted preload="auto" playsinline></video>` + cover;
       watchFrame(box, path);
     }
+  } else if (pv.kind === 'text') {
+    setPreviewShown(box, true, pv.ext === 'md' ? 'md' : 'text');
+    box.title = '点击放大查看';
+    renderTextPreview(box, (S.current && S.current.path) || '', pv);
   } else {
-    // 文本等类型不再占位，避免把标签区往下挤
-    box.className = 'preview';
-    box.innerHTML = '';
+    // 其它类型不占位，避免把标签区往下挤
+    setPreviewShown(box, false);
   }
+}
+
+/* ---- 文本 / Markdown 预览 ---- */
+function T(path) {
+  if (!path) return {};
+  if (!S.tcache[path]) S.tcache[path] = {};
+  return S.tcache[path];
+}
+
+/** 取文本内容（带缓存）；cb 收 undefined 表示加载失败 */
+function ensureText(path, pv, cb) {
+  const c = T(path);
+  if (c.text !== undefined) { cb(c.text); return; }
+  if (c.error) { cb(null); return; }
+  if (c.loading) { setTimeout(() => ensureText(path, pv, cb), 60); return; }
+  c.loading = true;
+  fetch(pv.url)
+    .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
+    .then((t) => { c.text = t; c.loading = false; cb(t); })
+    .catch(() => { c.loading = false; c.error = true; cb(null); });
+}
+
+const PREVIEW_TEXT_MAX = 60000;
+
+function renderTextPreview(box, path, pv) {
+  ensureText(path, pv, (t) => {
+    if (!S.current || S.current.path !== path) return;
+    if (box.dataset.mode === 'playing') return;
+    if (t == null) {
+      box.innerHTML = `<div class="pv-note-light">无法读取文本预览，点右侧「打开」用系统程序查看</div>`;
+      return;
+    }
+    const cut = t.length > PREVIEW_TEXT_MAX;
+    const body = cut ? t.slice(0, PREVIEW_TEXT_MAX) : t;
+    if (pv.ext === 'md') {
+      box.innerHTML = `<div class="pv-md">${renderMarkdown(body)}</div>`;
+    } else {
+      box.innerHTML = `<pre class="pv-text"></pre>`;
+      box.querySelector('.pv-text').textContent = body + (cut ? '\n…（内容过长，仅预览前 6 万字符）' : '');
+    }
+  });
+}
+
+/** 极简 Markdown 渲染：按行判断块级语法，行内文本统一转义后再拼固定白名单标签 */
+function renderMarkdown(src) {
+  const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  let html = '';
+  let inCode = false;
+  let listTag = '';
+  for (const raw of lines) {
+    if (/^\s*```/.test(raw)) {
+      if (inCode) { html += '</code></pre>'; inCode = false; }
+      else {
+        if (listTag) { html += `</${listTag}>`; listTag = ''; }
+        html += '<pre><code>';
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) { html += esc(raw) + '\n'; continue; }
+    const h = raw.match(/^(#{1,6})\s+(.*)$/);
+    if (h) {
+      if (listTag) { html += `</${listTag}>`; listTag = ''; }
+      const lv = Math.min(3, h[1].length);
+      html += `<h${lv}>${inline(h[2])}</h${lv}>`;
+      continue;
+    }
+    const lm = raw.match(/^\s*([-*+]|\d+\.)\s+(.*)$/);
+    if (lm) {
+      const want = /\d/.test(lm[1]) ? 'ol' : 'ul';
+      if (listTag && listTag !== want) { html += `</${listTag}>`; listTag = ''; }
+      if (!listTag) { listTag = want; html += `<${want}>`; }
+      html += `<li>${inline(lm[2])}</li>`;
+      continue;
+    }
+    if (listTag) { html += `</${listTag}>`; listTag = ''; }
+    if (/^\s*>\s?/.test(raw)) { html += `<blockquote>${inline(raw.replace(/^\s*>\s?/, ''))}</blockquote>`; continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(raw)) { html += '<hr>'; continue; }
+    if (!raw.trim()) continue;
+    html += `<p>${inline(raw)}</p>`;
+  }
+  if (inCode) html += '</code></pre>';
+  if (listTag) html += `</${listTag}>`;
+  return html;
 }
 
 /* 视频兜底状态表 */
@@ -406,12 +550,15 @@ function playInline() {
   box.querySelector('.pv-stop').onclick = stopInline;
   PL = { path: f.path, base: 0, dur: 0, live: false, dragging: false };
   bindCtl(box, v);
+  bindVideoMem(f.path, v);
+  const resumeSec = getVideoPos(f.path);
 
   // 已经换过容器 / 整片转完过：成品能随意拖，交给原生控制条
   if (c.ready) {
     PL.live = false;
     v.controls = true;
     v.src = c.ready;
+    applyResume(v, f.path);
     const p0 = v.play();
     if (p0 && p0.catch) p0.catch(() => {});
     return;
@@ -425,6 +572,10 @@ function playInline() {
     const p1 = v.play();
     if (p1 && p1.catch) p1.catch(() => {});
     showLive(box, '转码中', c.pct || 0);
+    // 有上次播放位置：流起来后从该点重新起一条（边转边播也支持跳）
+    if (resumeSec > 3) setTimeout(() => {
+      if (PL && PL.path === f.path && !PL.jumped) { PL.jumped = true; jumpTo(resumeSec); }
+    }, 400);
     return;
   }
   c.live = null;
@@ -433,6 +584,7 @@ function playInline() {
 
   // 先赌一把：浏览器自己就能播（mp4/h264 之类），那就用原生控制条
   v.src = f.preview.url;
+  applyResume(v, f.path);
   let ok = false;
   // 画面出来之前不挂原生控制条，免得和底部的准备进度条叠在一起
   v.addEventListener('loadeddata', () => {
@@ -598,6 +750,11 @@ function askPrepare(path, box, seek) {
     }
     return;
   }
+  // 续播：兜底转码流不支持原生 seek，直接让后端从上次位置起转
+  if (!(seek > 0.05) && !c.live) {
+    const rp = getVideoPos(path);
+    if (rp > 3) seek = rp;
+  }
   // 主动跳转：不管现在有没有在转，直接让后端从目标位置起一条新流
   if (seek > 0.05) {
     c.asked = true;
@@ -667,13 +824,18 @@ function stopInline() {
   delete box.dataset.path;
   box.classList.remove('playing');
   const v = box.querySelector('video');
-  if (v) { try { v.pause(); } catch (e) {} v.removeAttribute('src'); try { v.load(); } catch (e) {} }
+  if (v) {
+    try { if (typeof v._savePos === 'function') v._savePos(); } catch (e) {}
+    try { v.pause(); } catch (e) {}
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+  }
   PL = null;
   if (S.current && S.current.preview) renderPreview(S.current.preview);
-  else { box.className = 'preview'; box.innerHTML = ''; }
+  else setPreviewShown(box, false);
 }
 
-/* 图片：铺满详情卡片放大看 */
+/* 图片 / 文本：铺满详情卡片放大看 */
 function openView() {
   const f = S.current;
   if (!f || !f.preview || !f.preview.url || f.preview.kind === 'none') {
@@ -683,14 +845,42 @@ function openView() {
   if (f.preview.kind === 'video') { playInline(); return; }
   const img = $('viewImg');
   const vid = $('viewVideo');
+  const txt = $('viewText');
   $('viewName').textContent = f.name;
-  img.hidden = false;
   vid.hidden = true;
+  try { vid.pause(); } catch (e) {}
+  img.hidden = true;
   img.removeAttribute('src');
-  img.src = f.preview.url;
-  $('viewTip').textContent = '原比例缩放显示；「系统程序」可用外部看图工具打开。';
+  txt.hidden = true;
+  txt.className = '';
+  txt.innerHTML = '';
   $('viewLayer').dataset.path = f.path;
   $('viewLayer').hidden = false;
+
+  if (f.preview.kind === 'text') {
+    const md = f.preview.ext === 'md';
+    txt.hidden = false;
+    txt.className = md ? 'pv-md' : '';
+    txt.innerHTML = `<div class="pv-note-light">正在读取…</div>`;
+    const path = f.path;
+    ensureText(path, f.preview, (t) => {
+      if ($('viewLayer').hidden || $('viewLayer').dataset.path !== path) return;
+      if (t == null) { txt.innerHTML = `<div class="pv-note-light">无法读取这个文本文件</div>`; return; }
+      if (md) txt.innerHTML = renderMarkdown(t.slice(0, 400000));
+      else {
+        txt.innerHTML = `<pre class="pv-text-wrap"></pre>`;
+        txt.querySelector('.pv-text-wrap').textContent = t.slice(0, 400000);
+      }
+    });
+    $('viewTip').textContent = md
+      ? 'Markdown 渲染预览；「系统程序」可用外部编辑器打开原文件。'
+      : '纯文本预览；「系统程序」可用外部编辑器打开原文件。';
+    return;
+  }
+
+  img.hidden = false;
+  img.src = f.preview.url;
+  $('viewTip').textContent = '原比例缩放显示；「系统程序」可用外部看图工具打开。';
 }
 
 function closeView() {
@@ -703,6 +893,8 @@ function closeView() {
   }
   const img = $('viewImg');
   if (img) img.removeAttribute('src');
+  const txt = $('viewText');
+  if (txt) { txt.innerHTML = ''; txt.hidden = true; txt.className = ''; }
   delete $('viewLayer').dataset.path;
   $('viewLayer').hidden = true;
 }

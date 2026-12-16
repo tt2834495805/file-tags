@@ -322,7 +322,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .pg-cur { font-variant-numeric: tabular-nums; color: var(--text-2); }
 
 /* ---------- 详情 ---------- */
-.detail-card { width: 372px; flex: 0 0 372px; position: relative; display: flex; flex-direction: column; min-height: 0; }
+.detail-card { width: var(--detail-w, 372px); flex: 0 0 var(--detail-w, 372px); min-width: 300px; max-width: 62vw; position: relative; display: flex; flex-direction: column; min-height: 0; }
 .detail-head {
   height: 38px; flex: 0 0 38px; padding: 0 12px 0 16px;
   display: flex; align-items: center; justify-content: space-between;
@@ -357,7 +357,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 11px; overflow: hidden; background: #0d0d12;
   margin-bottom: 14px; display: none; border: 1px solid #e6e4ef;
 }
-.preview.on { display: block; height: 152px; position: relative; }
+.preview.on { display: block; height: var(--pv-h, 152px); position: relative; }
 .preview-wrap { flex: 0 0 auto; padding: 10px 16px 0; }
 .preview-wrap:empty, .preview-wrap .preview:not(.on) { display: none; }
 .preview-wrap .preview.on { margin-bottom: 0; }
@@ -857,3 +857,132 @@ body.simple-on .simple { display: flex !important; }
 .hist-pop .hp-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hist-pop .hp-row svg { flex: 0 0 auto; width: 13px; height: 13px; opacity: .6; }
 .hist-pop .hp-empty { padding: 4px 8px 6px; font-size: 11.5px; color: var(--muted); }
+
+/* ---------- 标题栏快捷键按钮 ---------- */
+.winbtn.help { font-weight: 700; font-size: 12.5px; }
+
+/* ---------- 多选批量操作条 ---------- */
+.batch-bar {
+  display: flex; align-items: center; gap: 8px;
+  flex-wrap: nowrap;
+  margin: 0 0 10px; padding: 7px 10px;
+  background: linear-gradient(180deg, #faf8ff, #f4f0ff);
+  border: 1px solid var(--accent-line); border-radius: 11px;
+}
+.batch-bar[hidden] { display: none !important; }
+.batch-bar .bb-count { flex: 0 0 auto; font-size: 12px; color: #5b4bc4; white-space: nowrap; }
+.batch-bar .bb-count b { color: var(--accent); font-weight: 700; }
+.batch-bar .bb-common { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.batch-bar .bb-common .bb-lbl { font-size: 10.5px; color: var(--muted); white-space: nowrap; margin-right: 2px; }
+.batch-bar .bb-common .chip { background: #fff; }
+.batch-bar .bb-add { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 160px; margin-left: auto; }
+.batch-bar .bb-add input {
+  flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 9px;
+  border: 1px solid #ddd6f6; border-radius: 8px; background: #fff;
+  font-size: 12px; outline: 0;
+}
+.batch-bar .bb-add input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124, 92, 252, .12); }
+.batch-bar .btn { height: 28px; flex: 0 0 auto; font-size: 11.5px; padding: 0 9px; }
+
+/* ---------- 可拖拽分隔条 ---------- */
+.v-split {
+  flex: 0 0 6px; margin: 0 -6px; width: 6px;
+  cursor: col-resize; position: relative; z-index: 5;
+  border-radius: 3px; transition: background .12s;
+}
+.v-split:hover, .v-split.dragging { background: rgba(124, 92, 252, .22); }
+body.resizing-col { cursor: col-resize; }
+body.resizing-col iframe, body.resizing-col * { user-select: none !important; }
+
+.pv-resize {
+  display: none; height: 10px; margin: 2px -16px 0;
+  cursor: row-resize; position: relative;
+}
+.preview-wrap.has-pv .pv-resize { display: block; }
+.preview-wrap.has-pv .pv-resize::after {
+  content: ''; position: absolute; left: 50%; top: 4px; width: 36px; height: 3px;
+  margin-left: -18px; border-radius: 2px; background: #dedce9;
+}
+.preview-wrap.has-pv .pv-resize:hover::after { background: var(--accent); }
+
+/* ---------- 文本 / Markdown 预览 ---------- */
+.preview.text, .preview.md { background: #fbfbfd; border: 1px solid #e6e4ef; }
+.preview .pv-text {
+  margin: 0; padding: 8px 10px; width: 100%; height: 100%; overflow: auto;
+  font: 11.5px/1.55 Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
+  color: #2a2a35; white-space: pre-wrap; word-break: break-word;
+  user-select: text; cursor: zoom-in;
+}
+.preview .pv-md {
+  padding: 8px 11px; width: 100%; height: 100%; overflow: auto;
+  font-size: 12px; line-height: 1.65; color: #2a2a35;
+  user-select: text; cursor: zoom-in;
+}
+.pv-md h1, .pv-md h2, .pv-md h3 { margin: 8px 0 4px; line-height: 1.35; color: #1b1b22; }
+.pv-md h1 { font-size: 16px; border-bottom: 1px solid #e6e4ef; padding-bottom: 4px; }
+.pv-md h2 { font-size: 14px; } .pv-md h3 { font-size: 12.5px; }
+.pv-md h1:first-child, .pv-md h2:first-child, .pv-md h3:first-child { margin-top: 0; }
+.pv-md p { margin: 4px 0; }
+.pv-md code { font-family: Consolas, monospace; font-size: 11px; background: #efedf8; padding: 1px 4px; border-radius: 4px; }
+.pv-md pre { margin: 5px 0; padding: 7px 9px; background: #f0eff7; border-radius: 7px; overflow: auto; }
+.pv-md pre code { background: transparent; padding: 0; white-space: pre; }
+.pv-md blockquote { margin: 5px 0; padding: 2px 9px; border-left: 3px solid var(--accent-line); color: var(--text-2); }
+.pv-md ul, .pv-md ol { margin: 4px 0; padding-left: 18px; }
+.pv-md a { color: var(--accent); text-decoration: none; }
+.pv-md hr { border: 0; border-top: 1px solid #e6e4ef; margin: 7px 0; }
+.pv-md strong { font-weight: 700; }
+.pv-note-light {
+  display: flex; align-items: center; justify-content: center; height: 100%;
+  font-size: 11.5px; color: var(--muted); padding: 10px; text-align: center;
+}
+
+/* 放大预览层里的文本 / markdown */
+#viewText {
+  width: 100%; height: 100%; overflow: auto; padding: 14px 16px;
+  background: #16171f; color: #e8e6f2; font-size: 12.5px; line-height: 1.7;
+  user-select: text;
+}
+#viewText[hidden] { display: none !important; }
+#viewText .pv-text-wrap {
+  margin: 0; white-space: pre-wrap; word-break: break-word;
+  font: 12.5px/1.7 Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
+}
+#viewText.pv-md h1, #viewText.pv-md h2, #viewText.pv-md h3 { color: #fff; }
+#viewText.pv-md h1 { font-size: 20px; border-bottom-color: #33333f; }
+#viewText.pv-md h2 { font-size: 17px; } #viewText.pv-md h3 { font-size: 14.5px; }
+#viewText.pv-md code { background: #2a2b38; color: #d9d4ff; }
+#viewText.pv-md pre { background: #1e1f2a; }
+#viewText.pv-md blockquote { color: #b9b7c7; border-left-color: #7c5cfc; }
+#viewText.pv-md a { color: #a98cff; }
+
+/* ---------- 快捷键帮助面板 ---------- */
+.help-card { width: 560px; }
+.help-grid { display: flex; flex-direction: column; gap: 12px; max-height: 70vh; overflow-y: auto; padding-right: 2px; }
+.help-sec h4 {
+  margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .1em;
+  color: var(--accent); text-transform: uppercase;
+}
+.help-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 12px; color: var(--text-2); }
+.help-keys { flex: 0 0 190px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.help-row kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 22px; padding: 0 6px;
+  border: 1px solid #d8d5e6; border-bottom-width: 2px; border-radius: 6px;
+  background: var(--panel-2); font: 600 11px/1 Consolas, "Microsoft YaHei UI", sans-serif;
+  color: var(--text);
+}
+.help-row .hk-or { font-size: 10.5px; color: var(--muted); }
+
+/* ---------- 导出 / 导入方式选择 ---------- */
+.modal-hint code { font-family: Consolas, monospace; font-size: 11px; background: #f0eef9; padding: 1px 4px; border-radius: 4px; }
+.choice-list { display: flex; flex-direction: column; gap: 8px; }
+.choice {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 11px 13px; text-align: left; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px;
+  transition: border-color .12s, background .12s;
+}
+.choice:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.choice b { font-size: 12.5px; color: var(--text); }
+.choice:hover b { color: var(--accent); }
+.choice span { font-size: 11.5px; line-height: 1.55; color: var(--muted); }

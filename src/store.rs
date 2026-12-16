@@ -33,6 +33,15 @@ pub struct Store {
     pub fixed_tags: Vec<String>,
     /// 最近搜索词，最新的在前
     pub search_history: Vec<String>,
+    /// 界面偏好：详情面板宽度（px，0 = 默认）
+    pub ui_detail_w: u32,
+    /// 界面偏好：预览高度（px，0 = 默认）
+    pub ui_pv_h: u32,
+    /// 视频音量 / 静音（None = 还没调过）
+    pub video_vol: Option<f32>,
+    pub video_mute: Option<bool>,
+    /// 上次播放位置：路径 → 秒（最多保留 300 条）
+    pub video_pos: BTreeMap<String, f32>,
 }
 
 /// 固定标签默认值（老存档里没有这个字段时用）
@@ -58,6 +67,11 @@ impl Default for Store {
             simple_mini: false,
             fixed_tags: default_fixed_tags(),
             search_history: Vec::new(),
+            ui_detail_w: 0,
+            ui_pv_h: 0,
+            video_vol: None,
+            video_mute: None,
+            video_pos: BTreeMap::new(),
         }
     }
 }

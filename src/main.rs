@@ -327,12 +327,29 @@ fn main() {
         return;
     }
 
-    // 命令行排障：直接把指定备份 JSON 恢复到存档（不出窗口）
+    // 命令行排障：只写当前筛选结果 CSV（不出窗口）
+    if let Some(pos) = argv.iter().position(|a| a == "--export-filtered-test") {
+        let dir = argv.get(pos + 1).cloned().unwrap_or_default();
+        if !dir.is_empty() {
+            let files = vec![
+                json!({"path": "C:\\tmp\\a.txt", "name": "a.txt", "tags": ["收藏", "工作"], "size": 1234, "modified": 1700000000u64}),
+                json!({"path": "C:\\tmp\\b,c.mp4", "name": "b,c.mp4", "tags": [], "size": 987654, "modified": 1700086400u64}),
+            ];
+            match write_filtered_csv(&dir, &files) {
+                Ok(n) => println!("ok {n}"),
+                Err(e) => println!("err {e}"),
+            }
+        }
+        return;
+    }
+
+    // 命令行排障：直接把指定备份 JSON 恢复到存档（不出窗口）；第二个参数写 merge 则按合并模式
     if let Some(pos) = argv.iter().position(|a| a == "--import-test") {
         let path = argv.get(pos + 1).cloned().unwrap_or_default();
+        let merge = argv.get(pos + 2).map(|s| s == "merge").unwrap_or(false);
         if !path.is_empty() {
             let st = Arc::new(Mutex::new(AppState::new()));
-            match restore_backup(&st, &path, None) {
+            match restore_backup(&st, &path, None, merge) {
                 Ok(msg) => println!("ok {msg}"),
                 Err(e) => println!("err {e}"),
             }
@@ -722,6 +739,13 @@ fn state_json(state: &Arc<Mutex<AppState>>) -> Value {
         "history": history_json(&st.store),
         "searchHistory": st.store.search_history,
         "ctxMenu": regmenu::installed(),
+        "ui": {
+            "detailW": st.store.ui_detail_w,
+            "pvH": st.store.ui_pv_h,
+            "vol": st.store.video_vol,
+            "mute": st.store.video_mute,
+            "vpos": st.store.video_pos,
+        },
         "pageSize": 100,
         "argv": std::env::args().collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -805,6 +829,16 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 return;
             }
             tagops::apply_tags(vec![path], vec![tag], false, state, proxy);
+        }
+
+        // 批量移除标签：给一批文件同时去掉若干标签（批量操作条用）
+        "del_tag_many" => {
+            let paths = str_list(&v, "paths");
+            let tags = str_list(&v, "tags");
+            if paths.is_empty() || tags.is_empty() {
+                return;
+            }
+            tagops::apply_tags(paths, tags, false, state, proxy);
         }
 
         "strip" => {
@@ -950,6 +984,65 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
         }
 
         // 资源管理器右键菜单：写 / 删 HKCU 注册表
+        // 界面偏好（面板尺寸、视频音量/静音）存进 store.json：WebView 里 localStorage 不可用
+        "ui_set" => {
+            if let Some(ui) = v.get("ui") {
+                if let Ok(mut st) = state.lock() {
+                    let mut dirty = false;
+                    if let Some(w) = ui.get("detailW").and_then(|x| x.as_u64()) {
+                        st.store.ui_detail_w = w as u32;
+                        dirty = true;
+                    }
+                    if let Some(h) = ui.get("pvH").and_then(|x| x.as_u64()) {
+                        st.store.ui_pv_h = h as u32;
+                        dirty = true;
+                    }
+                    if let Some(vol) = ui.get("vol").and_then(|x| x.as_f64()) {
+                        st.store.video_vol = Some(vol as f32);
+                        dirty = true;
+                    }
+                    if let Some(m) = ui.get("mute").and_then(|x| x.as_bool()) {
+                        st.store.video_mute = Some(m);
+                        dirty = true;
+                    }
+                    if dirty {
+                        let _ = st.store.save();
+                    }
+                }
+            }
+        }
+
+        // 视频上次播放位置：sec > 3 记下，否则删掉（看完了 / 回到开头）
+        "video_pos" => {
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let sec = v.get("sec").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+            if !path.is_empty() {
+                if let Ok(mut st) = state.lock() {
+                    if sec > 3.0 {
+                        st.store.video_pos.insert(path.clone(), sec);
+                        // 上限 300 条：超了就把字典序最前的若干条清掉（够用即可）
+                        let excess = st.store.video_pos.len().saturating_sub(300);
+                        if excess > 0 {
+                            let victims: Vec<String> = st
+                                .store
+                                .video_pos
+                                .keys()
+                                .filter(|k| *k != &path)
+                                .take(excess)
+                                .cloned()
+                                .collect();
+                            for k in victims {
+                                st.store.video_pos.remove(&k);
+                            }
+                        }
+                    } else {
+                        st.store.video_pos.remove(&path);
+                    }
+                    let _ = st.store.save();
+                }
+            }
+        }
+
         "ctx_menu" => {
             let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(false);
             let ok = if on {
@@ -973,27 +1066,40 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             }
         }
 
-        // 导出备份：弹目录选择框，写一份 JSON（标签/设置/收藏路径）+ 一份标签 CSV
+        // 导出备份：弹目录选择框。
+        // mode = "full"（默认）：JSON 备份 + 标签统计 CSV + 文件清单 CSV；
+        // mode = "filtered"：只导出当前筛选结果一份 CSV（含未打标签文件，带大小 / 修改时间）
         "export_backup" => {
+            let mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("full");
             let files: Vec<Value> = v
                 .get("files")
                 .and_then(|x| x.as_array())
                 .cloned()
                 .unwrap_or_default();
-            let dir = explorer::pick_folder_title(HWND(std::ptr::null_mut()), "选择导出目录");
+            let title = if mode == "filtered" { "选择导出目录（当前筛选结果 CSV）" } else { "选择导出目录" };
+            let dir = explorer::pick_folder_title(HWND(std::ptr::null_mut()), title);
             if let Some(dir) = dir {
-                match write_backup(state, &dir, &files) {
-                    Ok(json_name) => toast(proxy, &format!("已导出到 {dir}（{json_name} 等）"), "ok"),
-                    Err(e) => toast(proxy, &format!("导出失败：{e}"), "error"),
+                if mode == "filtered" {
+                    match write_filtered_csv(&dir, &files) {
+                        Ok(name) => toast(proxy, &format!("已导出当前结果 {} 项到 {dir}（{name}）", files.len()), "ok"),
+                        Err(e) => toast(proxy, &format!("导出失败：{e}"), "error"),
+                    }
+                } else {
+                    match write_backup(state, &dir, &files) {
+                        Ok(json_name) => toast(proxy, &format!("已导出到 {dir}（{json_name} 等）"), "ok"),
+                        Err(e) => toast(proxy, &format!("导出失败：{e}"), "error"),
+                    }
                 }
             }
         }
 
-        // 从备份恢复：选一个导出过的 file-tags-backup-*.json，还原设置 / 固定标签 / 收藏路径 / 历史标签 / 搜索历史
+        // 从备份恢复：选一个导出过的 file-tags-backup-*.json。
+        // mode = "overwrite"（默认）：设置与标签全部按备份替换；mode = "merge"：合并计数与列表，保留当前设置。
         "import_backup" => {
+            let merge = v.get("mode").and_then(|x| x.as_str()).unwrap_or("overwrite") == "merge";
             let path = explorer::pick_json_file(HWND(std::ptr::null_mut()), "选择要恢复的 FileTags 备份");
             let Some(path) = path else { return };
-            match restore_backup(state, &path, Some(proxy)) {
+            match restore_backup(state, &path, Some(proxy), merge) {
                 Ok(msg) => toast(proxy, &msg, "ok"),
                 Err(e) => toast(proxy, &format!("导入失败：{e}"), "error"),
             }
@@ -1237,12 +1343,72 @@ fn write_backup(
     Ok(json_name)
 }
 
+/// 当前筛选结果导出成一份 CSV：路径, 文件名, 标签, 大小, 修改时间（UTC）
+fn write_filtered_csv(dir: &str, files: &[Value]) -> std::io::Result<String> {
+    let stamp = stamp_utc();
+    let name = format!("file-tags-filtered-{stamp}.csv");
+    let root = Path::new(dir);
+    fs::create_dir_all(root)?;
+    let mut csv = String::from("\u{feff}路径,文件名,标签,大小,修改时间\r\n");
+    for f in files {
+        let path = f.get("path").and_then(|x| x.as_str()).unwrap_or("");
+        if path.is_empty() {
+            continue;
+        }
+        let fname = f
+            .get("name")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| file_name_of(path));
+        let tags = f
+            .get("tags")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join(";")
+            })
+            .unwrap_or_default();
+        let size = f.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+        let modified = f.get("modified").and_then(|x| x.as_u64()).unwrap_or(0);
+        csv.push_str(&format!(
+            "{},{},{},{},{}\r\n",
+            csv_cell(path),
+            csv_cell(&fname),
+            csv_cell(&tags),
+            size,
+            fmt_utc_time(modified)
+        ));
+    }
+    fs::write(root.join(&name), csv.as_bytes())?;
+    Ok(name)
+}
+
+fn fmt_utc_time(secs: u64) -> String {
+    if secs == 0 {
+        return "-".to_string();
+    }
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
 /// 从备份 JSON 恢复 store 里的配置与标签（不含 simple_mode / simple_mini，避免窗口形态突变）。
+/// `merge = false`：覆盖恢复；`merge = true`：保留当前设置，固定标签 / 收藏路径 / 搜索历史取并集，
+/// 两组历史标签的次数相加。
 /// 恢复成功后推一条 `restored` 消息，前端据此刷新界面。
 fn restore_backup(
     state: &Arc<Mutex<AppState>>,
     path: &str,
     proxy: Option<&EventLoopProxy<UserEvent>>,
+    merge: bool,
 ) -> Result<String, String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "不是有效的 JSON 文件".to_string())?;
@@ -1251,21 +1417,23 @@ fn restore_backup(
     }
     let mut st = state.lock().map_err(|_| "状态被锁定".to_string())?;
     let s = &mut *st;
-    if let Some(set) = v.get("settings") {
-        if let Some(b) = set.get("tagOnHead").and_then(|x| x.as_bool()) {
-            s.store.tag_on_head = b;
-        }
-        if let Some(b) = set.get("tagCache").and_then(|x| x.as_bool()) {
-            s.store.tag_cache = b;
-        }
-        if let Some(b) = set.get("openPreview").and_then(|x| x.as_bool()) {
-            s.store.open_preview = b;
-        }
-        if let Some(b) = set.get("withPath").and_then(|x| x.as_bool()) {
-            s.store.with_path = b;
-        }
-        if let Some(b) = set.get("oneLayer").and_then(|x| x.as_bool()) {
-            s.store.one_layer = b;
+    if !merge {
+        if let Some(set) = v.get("settings") {
+            if let Some(b) = set.get("tagOnHead").and_then(|x| x.as_bool()) {
+                s.store.tag_on_head = b;
+            }
+            if let Some(b) = set.get("tagCache").and_then(|x| x.as_bool()) {
+                s.store.tag_cache = b;
+            }
+            if let Some(b) = set.get("openPreview").and_then(|x| x.as_bool()) {
+                s.store.open_preview = b;
+            }
+            if let Some(b) = set.get("withPath").and_then(|x| x.as_bool()) {
+                s.store.with_path = b;
+            }
+            if let Some(b) = set.get("oneLayer").and_then(|x| x.as_bool()) {
+                s.store.one_layer = b;
+            }
         }
     }
     if let Some(arr) = v.get("fixedTags").and_then(|x| x.as_array()) {
@@ -1276,35 +1444,79 @@ fn restore_backup(
             .filter(|t| !t.is_empty())
             .take(12)
             .collect();
-        if !tags.is_empty() {
+        if merge {
+            for t in tags {
+                if s.store.fixed_tags.len() >= 12 {
+                    break;
+                }
+                if !s.store.fixed_tags.iter().any(|x| x == &t) {
+                    s.store.fixed_tags.push(t);
+                }
+            }
+        } else if !tags.is_empty() {
             s.store.fixed_tags = tags;
         }
     }
     if let Some(arr) = v.get("archivePaths").and_then(|x| x.as_array()) {
-        s.store.archive_paths = arr
+        let paths: Vec<String> = arr
             .iter()
             .filter_map(|x| x.as_str())
             .map(|x| x.to_string())
             .collect();
+        if merge {
+            for p in paths {
+                if !s.store.archive_paths.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+                    s.store.archive_paths.push(p);
+                }
+            }
+        } else {
+            s.store.archive_paths = paths;
+        }
     }
     if let Some(arr) = v.get("searchHistory").and_then(|x| x.as_array()) {
-        s.store.search_history = arr
+        let incoming: Vec<String> = arr
             .iter()
             .filter_map(|x| x.as_str())
             .take(20)
             .map(|x| x.to_string())
             .collect();
+        if merge {
+            let existing = std::mem::take(&mut s.store.search_history);
+            let mut out: Vec<String> = Vec::new();
+            for q in incoming.into_iter().chain(existing.into_iter()) {
+                if q.is_empty() || out.iter().any(|x| x.eq_ignore_ascii_case(&q)) {
+                    continue;
+                }
+                out.push(q);
+                if out.len() >= 20 {
+                    break;
+                }
+            }
+            s.store.search_history = out;
+        } else {
+            s.store.search_history = incoming;
+        }
     }
-    let mut restored_tags = 0usize;
     if let Some(ha) = v.get("historyA") {
         if let Ok(map) = serde_json::from_value::<BTreeMap<String, u32>>(ha.clone()) {
-            restored_tags = map.len();
-            s.store.history_a = map;
+            if merge {
+                for (k, n) in &map {
+                    *s.store.history_a.entry(k.clone()).or_insert(0) += *n;
+                }
+            } else {
+                s.store.history_a = map;
+            }
         }
     }
     if let Some(hb) = v.get("historyB") {
         if let Ok(map) = serde_json::from_value::<BTreeMap<String, u32>>(hb.clone()) {
-            s.store.history_b = map;
+            if merge {
+                for (k, n) in &map {
+                    *s.store.history_b.entry(k.clone()).or_insert(0) += *n;
+                }
+            } else {
+                s.store.history_b = map;
+            }
         }
     }
     s.store.save().map_err(|e| e.to_string())?;
@@ -1316,15 +1528,23 @@ fn restore_backup(
         "searchHistory": s.store.search_history,
         "history": history_json(&s.store),
     });
+    let tag_len = s.store.history_a.len();
+    let fixed_len = s.store.fixed_tags.len();
     drop(st);
     if let Some(p) = proxy {
         emit(p, payload);
     }
-    Ok(format!(
-        "已从备份恢复：{} 个历史标签、{} 个固定标签",
-        restored_tags,
-        state.lock().map(|x| x.store.fixed_tags.len()).unwrap_or(0)
-    ))
+    if merge {
+        Ok(format!(
+            "已合并备份：历史标签共 {} 个、固定标签共 {} 个",
+            tag_len, fixed_len
+        ))
+    } else {
+        Ok(format!(
+            "已从备份恢复：{} 个历史标签、{} 个固定标签",
+            tag_len, fixed_len
+        ))
+    }
 }
 
 fn str_list(v: &Value, key: &str) -> Vec<String> {

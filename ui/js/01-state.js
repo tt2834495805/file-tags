@@ -30,6 +30,11 @@ const S = {
   source: '',           // 选中项来源：资源管理器 / Arke
   detailMode: 'none',
   vcache: {},           // 视频兜底缓存：path -> {thumb, ready, state, pct, asked, thumbAsked}
+  tcache: {},           // 文本 / markdown 预览缓存：path -> {text} 或 {error}
+  filesRev: 0,          // S.files 内容版本号（visibleFiles 缓存用）
+  tagsRev: 0,           // S.tags 版本号（详情面板避免重复重建历史标签）
+  ui: { detailW: 0, pvH: 0 }, // 可拖拽面板尺寸：详情面板宽度 / 预览高度（0 = 默认，存后端 store.json）
+  vmem: { vol: 1, mute: false, pos: {} }, // 视频记忆：音量 / 静音 / 各文件上次播放位置（秒）
   miniH: 0,             // mini 形态下已上报的窗口高度，避免重复发
 };
 

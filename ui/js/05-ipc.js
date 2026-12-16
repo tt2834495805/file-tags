@@ -20,9 +20,10 @@ window.__ft_receive = function (raw) {
     case 'search':
       if (S.view === 'files' && !document.querySelector('.list-card .tbody')) rebuildViewsIfNeeded();
       S.files = msg.items || [];
+      bumpFiles();
       if (msg.error) toast(msg.error, 'error');
-      S.page = 1;
-      S.multi.clear();
+      // 注意：新搜索的翻页 / 清选择由前端 doSearch() 主动做；
+      // 这里不再清，目录变化后的自动重搜才能保住多选与当前页
       S.searching = false;
       render();
       break;
@@ -31,19 +32,24 @@ window.__ft_receive = function (raw) {
       if (S.view === 'files' && !document.querySelector('.list-card .tbody')) rebuildViewsIfNeeded();
       if (msg.first) {
         S.files = [];
-        S.page = 1;
-        S.multi.clear();
+        bumpFiles();
         S.searching = true;
       }
       if (msg.items && msg.items.length) {
         // 不用展开运算符：几万条时会爆栈，concat 走的是内部批量拷贝
         S.files = S.files.concat(msg.items);
+        bumpFiles();
         scheduleSearchRender();
       }
       break;
     case 'search_done':
       S.searching = false;
       S.truncated = !!msg.truncated;
+      // 自动重搜完成后只保留仍存在的勾选项
+      if (S.multi.size) {
+        const alive = new Set(S.files.map((f) => f.path));
+        for (const p of [...S.multi]) if (!alive.has(p)) S.multi.delete(p);
+      }
       scheduleSearchRender();
       // 搜完才把展示结果所在目录交给后端监听（外部改动时自动重搜）
       if (typeof syncWatchDirs === 'function') syncWatchDirs();
@@ -74,12 +80,13 @@ window.__ft_receive = function (raw) {
           });
         }
       }
-      if (msg.history) S.tags = msg.history;
+      if (msg.history) { S.tags = msg.history; bumpTags(); }
       if (msg.file) S.current = msg.file;
+      if (msg.changes && msg.changes.length) bumpFiles();
       render();
       if (msg.text) toast(msg.text, msg.level || 'ok');
       break;
-    case 'tags': S.tags = msg.items || []; S.head = msg.head || S.head; render(); break;
+    case 'tags': S.tags = msg.items || []; S.head = msg.head || S.head; bumpTags(); render(); break;
     case 'fixedTags': S.fixedTags = msg.tags || []; render(); break;
     case 'archive': S.archivePaths = msg.paths || []; render(); break;
     case 'settings': {
@@ -116,6 +123,7 @@ window.__ft_receive = function (raw) {
       S.archivePaths = msg.archivePaths || [];
       S.searchHistory = msg.searchHistory || [];
       S.tags = msg.history || S.tags;
+      bumpTags();
       render();
       const changed = before.oneLayer !== !!S.settings.oneLayer || before.withPath !== !!S.settings.withPath;
       if (changed && S.query && S.view === 'files') setTimeout(doSearch, 30);
@@ -239,6 +247,8 @@ function applyState(msg) {
   S.port = msg.port || 0;
   S.watching = !!msg.watching;
   S.tags = msg.history || [];
+  bumpTags();
+  if (msg.ui && typeof syncUiPrefsFromState === 'function') syncUiPrefsFromState(msg.ui);
   S.size = msg.pageSize || 100;
   $('esPathText').textContent = msg.esPath || '未找到 es.exe';
   if (msg.esInstance) $('instText').textContent = msg.esInstance;

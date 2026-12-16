@@ -7,7 +7,7 @@
 const HTML: &str = include_str!("../ui/index.html");
 const CSS: &str = include_str!("../ui/app.css");
 
-const JS_PARTS: [&str; 7] = [
+const JS_PARTS: [&str; 8] = [
     include_str!("../ui/js/01-state.js"),
     include_str!("../ui/js/02-utils.js"),
     include_str!("../ui/js/03-render.js"),
@@ -15,6 +15,7 @@ const JS_PARTS: [&str; 7] = [
     include_str!("../ui/js/05-ipc.js"),
     include_str!("../ui/js/06-mini.js"),
     include_str!("../ui/js/07-boot.js"),
+    include_str!("../ui/js/08-features.js"),
 ];
 
 pub fn html() -> String {

@@ -17,6 +17,7 @@
       <span class="tb-tag">标签管理器</span>
     </div>
     <div class="tb-actions">
+      <button class="winbtn help" id="btnHelp" title="快捷键一览 (?)">?</button>
       <button class="winbtn" data-win="min" title="最小化">
         <svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg>
       </button>
@@ -151,6 +152,18 @@
       <!-- 活动筛选标签：点历史/文件标签会加到这里，和关键词一起搜 -->
       <div class="filterbar" id="filterBar" hidden></div>
 
+      <!-- 多选批量操作条 -->
+      <div class="batch-bar" id="batchBar" hidden>
+        <span class="bb-count">已选 <b id="bbCount">0</b> 项</span>
+        <div class="bb-common" id="bbCommon"></div>
+        <div class="bb-add">
+          <input id="bbInput" placeholder="给选中文件加标签，空格或逗号分隔" spellcheck="false" autocomplete="off" />
+          <button class="btn primary sm" id="bbAdd">添加</button>
+        </div>
+        <button class="btn ghost sm" id="bbStrip" title="清空所有选中文件上的标签（可 Ctrl+Z 撤销）">清空标签</button>
+        <button class="btn ghost sm" id="bbClear">取消选择</button>
+      </div>
+
       <div class="content">
         <section class="card list-card">
           <div class="thead" id="tableHead">
@@ -172,6 +185,8 @@
           </div>
         </section>
 
+        <div class="v-split" id="splitCol" title="拖动调整详情面板宽度"></div>
+
         <aside class="card detail-card" id="detailCard">
           <div class="detail-head">
             <h2 id="detailTitle">文件详情</h2>
@@ -190,8 +205,9 @@
             </div>
           </div>
 
-          <div class="preview-wrap">
+          <div class="preview-wrap" id="previewWrap">
             <div class="preview" id="preview" title="点击放大查看"></div>
+            <div class="pv-resize" id="pvResize" title="拖动调整预览高度"></div>
           </div>
 
           <div class="detail-body" id="detailBody">
@@ -249,6 +265,7 @@
             <div class="view-stage">
               <img id="viewImg" alt="" hidden />
               <video id="viewVideo" controls playsinline preload="metadata" hidden></video>
+              <div id="viewText" hidden></div>
             </div>
             <div class="view-tip" id="viewTip"></div>
           </div>
@@ -325,6 +342,59 @@
         <button class="btn primary sm" id="fixedSave">保存</button>
       </div>
       <div class="modal-foot" id="fixedWarn"></div>
+    </div>
+  </div>
+
+  <!-- 快捷键一览 -->
+  <div class="modal" id="helpModal" hidden>
+    <div class="modal-card help-card">
+      <div class="modal-head">
+        <h3>快捷键一览</h3>
+        <button class="icon-btn" id="helpClose" title="关闭 (Esc)">×</button>
+      </div>
+      <div class="help-grid" id="helpList"></div>
+    </div>
+  </div>
+
+  <!-- 导出方式选择 -->
+  <div class="modal" id="exportModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>导出 / 备份</h3>
+        <button class="icon-btn" id="exportModalClose" title="关闭">×</button>
+      </div>
+      <p class="modal-hint">选择导出内容，保存目录稍后由系统对话框选择。</p>
+      <div class="choice-list">
+        <button class="choice" id="exportFull">
+          <b>完整备份</b>
+          <span>JSON（设置 / 固定标签 / 收藏路径 / 搜索历史 / 历史标签）+ 标签统计 CSV + 已打标签文件清单 CSV</span>
+        </button>
+        <button class="choice" id="exportFiltered">
+          <b>导出当前筛选结果 CSV</b>
+          <span id="exportFilteredSub">把当前列表里的文件（含未打标签）导出为 CSV：路径、文件名、标签、大小、修改时间</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导入方式选择 -->
+  <div class="modal" id="importModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>从备份恢复</h3>
+        <button class="icon-btn" id="importModalClose" title="关闭">×</button>
+      </div>
+      <p class="modal-hint">选择恢复方式，然后挑选之前导出的 <code>file-tags-backup-*.json</code>。</p>
+      <div class="choice-list">
+        <button class="choice" id="importOverwrite">
+          <b>覆盖恢复</b>
+          <span>设置、固定标签、收藏路径、搜索历史与历史标签全部替换为备份里的内容</span>
+        </button>
+        <button class="choice" id="importMerge">
+          <b>合并导入</b>
+          <span>把备份里的标签、固定标签、收藏路径、搜索历史并入当前数据（计数相加），保留当前设置</span>
+        </button>
+      </div>
     </div>
   </div>
 </div>

@@ -41,7 +41,27 @@ function baseName(p) {
   return i >= 0 ? p.slice(i + 1) : p;
 }
 
+/** S.files 被整体替换或内容变化后调用：让 visibleFiles 缓存与列表签名一起失效 */
+function bumpFiles() {
+  S.filesRev = (S.filesRev || 0) + 1;
+  S._vf = null;
+}
+
+/** S.tags 变化后调用：详情面板据此判断是否需要重建历史标签 */
+function bumpTags() {
+  S.tagsRev = (S.tagsRev || 0) + 1;
+}
+
+/** 过滤 + 排序后的可见文件列表。结果按输入签名缓存，render 里多处调用只算一次 */
 function visibleFiles() {
+  const tagsKey = (S.filterTags || []).join('\u0001');
+  const wordsKey = (S.searchWords || []).join('\u0001');
+  const key = [
+    S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey,
+    S.sort.key, S.sort.dir, S.settings && S.settings.withPath ? 1 : 0,
+    S.files.length,
+  ].join('|');
+  if (S._vf && S._vf.key === key) return S._vf.list;
   let list = S.files.slice();
   // 搜索框里的多个关键词在客户端做 AND：这台机器的 Everything 开着「匹配短语」，
   // 空格分隔会被当成一句话（`报告 2025` 直接 0 条），所以只把词的 OR 交给它查。
@@ -62,13 +82,14 @@ function visibleFiles() {
   }
   if (S.filter === 'tagged') list = list.filter((f) => f.tags && f.tags.length);
   if (S.filter === 'untagged') list = list.filter((f) => !f.tags || !f.tags.length);
-  const { key, dir } = S.sort;
+  const { key: k, dir } = S.sort;
   list.sort((a, b) => {
     let r = 0;
-    if (key === 'name') r = a.name.localeCompare(b.name, 'zh');
-    else if (key === 'size') r = (a.size || 0) - (b.size || 0);
-    else if (key === 'modified') r = (a.modified || 0) - (b.modified || 0);
+    if (k === 'name') r = a.name.localeCompare(b.name, 'zh');
+    else if (k === 'size') r = (a.size || 0) - (b.size || 0);
+    else if (k === 'modified') r = (a.modified || 0) - (b.modified || 0);
     return r * dir;
   });
+  S._vf = { key, list };
   return list;
 }
