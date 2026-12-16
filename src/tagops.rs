@@ -23,7 +23,7 @@ struct RenamePlan {
 /// 标签会直接拼进文件名，这些字符在 Windows 文件名里非法
 const BAD_TAG_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
-fn bad_tag(tags: &[String]) -> Option<(String, char)> {
+pub(crate) fn bad_tag(tags: &[String]) -> Option<(String, char)> {
     for t in tags {
         if let Some(c) = t.chars().find(|c| BAD_TAG_CHARS.contains(c)) {
             return Some((t.clone(), c));

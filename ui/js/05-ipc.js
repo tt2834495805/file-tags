@@ -64,6 +64,13 @@ window.__ft_receive = function (raw) {
           }
           if (S.multi.has(oldP)) { S.multi.delete(oldP); S.multi.add(newP); }
         });
+        // 简洁模式里暂存的那批文件也跟着换路径，否则打完一批标签暂存就指向旧名字了
+        if (S.simpleStash && S.simpleStash.length) {
+          S.simpleStash = S.simpleStash.map((p) => {
+            const hit = msg.changes.find(([o]) => o === p);
+            return hit ? hit[1] : p;
+          });
+        }
       }
       if (msg.history) S.tags = msg.history;
       if (msg.file) S.current = msg.file;
@@ -71,6 +78,7 @@ window.__ft_receive = function (raw) {
       if (msg.text) toast(msg.text, msg.level || 'ok');
       break;
     case 'tags': S.tags = msg.items || []; S.head = msg.head || S.head; render(); break;
+    case 'fixedTags': S.fixedTags = msg.tags || []; render(); break;
     case 'archive': S.archivePaths = msg.paths || []; render(); break;
     case 'settings': {
         const before = { oneLayer: !!S.settings.oneLayer, withPath: !!S.settings.withPath };
@@ -223,6 +231,7 @@ function setSimple(on) {
     applyMini(!!S.settings.simpleMini);
   } else {
     S.settings.simpleMode = false;
+    S.simpleStash = [];
     // 退出简洁模式高度由后端按进入前几何还原，这里不要抢着发高度
     applyMini(false, false);
     render();

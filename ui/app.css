@@ -541,6 +541,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .sm-title { font-size: 11px; font-weight: 700; letter-spacing: .12em; color: #a5a3b3; text-transform: uppercase; }
 .sm-src { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: #efeaff; color: #6d4fe0; font-size: 10px; letter-spacing: 0; text-transform: none; font-weight: 600; }
 .sm-src:empty { display: none; }
+.sm-stash { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 3px 8px; border-radius: 7px; background: #f3f0ff; color: #5b4bc4; font-size: 11.5px; }
+body.simple-mini.frost .sm-stash { background: rgba(255, 255, 255, .55); color: #5b4bc4; }
+.sm-stash .btn { flex: none; padding: 1px 8px; font-size: 11px; }
+body.simple-mini .sm-stash { background: rgba(255, 255, 255, .55); color: #5b4bc4; }
 .sm-file {
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
   padding: 12px; font-size: 13px; line-height: 1.5; word-break: break-all;

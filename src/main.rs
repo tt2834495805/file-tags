@@ -41,7 +41,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use wry::{http::Request, WebViewBuilder};
 
-const FIXED_TAGS: [&str; 4] = ["删除标记", "收藏标记", "1星", "2星"];
 const DEFAULT_WIDTH: f64 = 1240.0;
 const DEFAULT_HEIGHT: f64 = 960.0;
 /// 简洁模式小窗尺寸（贴边打标签用）
@@ -646,7 +645,7 @@ fn state_json(state: &Arc<Mutex<AppState>>) -> Value {
     json!({
         "type": "state",
         "settings": settings_json(&st.store),
-        "fixedTags": FIXED_TAGS,
+        "fixedTags": st.store.fixed_tags,
         "archivePaths": st.store.archive_paths,
         "esReady": st.es_ready,
         "esPath": st.es.as_ref().map(|p| p.display().to_string()),
@@ -758,6 +757,33 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 }
                 Err(e) => toast(proxy, &e, "error"),
             }
+        }
+
+        // 保存用户自定义的固定标签（详情面板 / 简洁模式里那排快捷标签）
+        "set_fixed_tags" => {
+            let raw = str_list(&v, "tags");
+            let mut out: Vec<String> = Vec::new();
+            for t in raw {
+                let t = t.trim().to_string();
+                if t.is_empty() || out.iter().any(|x| x == &t) {
+                    continue;
+                }
+                out.push(t);
+            }
+            if let Some((tag, c)) = tagops::bad_tag(&out) {
+                toast(
+                    proxy,
+                    &format!("固定标签「{}」里有非法字符 {}，文件名不能包含它", tag, c),
+                    "error",
+                );
+                return;
+            }
+            out.truncate(12);
+            if let Ok(mut st) = state.lock() {
+                st.store.fixed_tags = out.clone();
+                let _ = st.store.save();
+            }
+            emit(proxy, json!({"type": "fixedTags", "tags": out}));
         }
 
         // 撤销上一次改名：把那一批文件按反序改回原名

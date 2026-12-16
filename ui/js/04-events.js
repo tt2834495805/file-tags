@@ -17,32 +17,46 @@ function filterHistory() {
 
 /** 发给 Everything 的查询：标签部分用无空格的 | 连（空格 AND 在这台机器上不可用），
     真正的 AND/OR 由 visibleFiles() 在客户端算 */
-function effectiveQuery() {
-  const raw = $('searchInput').value.trim();
-  if (!S.filterTags.length) return raw;
+function effectiveQuery(base) {
   const tags = S.filterTags.map((t) => `[${t}]`).join('|');
-  return raw ? raw + '|' + tags : tags;
+  if (!tags) return base;
+  return base ? base + '|' + tags : tags;
+}
+
+/** 搜索框内容拆词：只拆纯关键词（不含路径和 Everything 语法字符），拆不开就原样交给 ES */
+function splitQueryWords(raw) {
+  if (!raw) return null;
+  if (/[\\/:*?"<>|()!]/.test(raw)) return null;
+  const words = raw.split(/\s+/).filter(Boolean);
+  return words.length >= 2 ? words.map((w) => w.toLowerCase()) : null;
 }
 
 function doSearch() {
   const raw = $('searchInput').value.trim();
-  const q = effectiveQuery();
+  const words = splitQueryWords(raw);
+  S.searchWords = words || [];
+  const q = effectiveQuery(words ? words.join('|') : raw);
   S.query = raw;
   S.page = 1;
   if (S.view !== 'files') { S.view = 'files'; render(); }
   if (!q) { S.files = []; S.searching = false; S.truncated = false; render(); return; }
   // 只搜一层需要基准目录：搜索词里写了路径就不用管，否则取当前选中文件所在目录
   let scope = '';
-  if (S.settings.oneLayer && !/[A-Za-z]:\\|\\\\/.test(q)) {
+  if (S.settings.oneLayer && !/[A-Za-z]:\\|\\\\/.test(raw)) {
     scope = dirOf(S.current && S.current.path);
     if (!scope) {
       toast('只搜一层：先在左侧选中一个文件，或在搜索框里写目录路径', 'error');
     }
   }
   S.scope = scope;
+  // 立刻清掉上一轮结果：否则这次 0 条时会继续显示旧的列表，看着像没搜
+  S.files = [];
+  S.page = 1;
+  S.multi.clear();
   S.searching = true;
   S.truncated = false;
   renderStatus();
+  $('pageSub').textContent = '搜索中…';
   $('rows').innerHTML = '<div class="empty">正在搜索…</div>';
   send({ cmd: 'search', q, withPath: !!S.settings.withPath, oneLayer: !!S.settings.oneLayer, scope });
 }
@@ -61,11 +75,23 @@ function addTags(tags) {
   send({ cmd: 'add_tags', paths, tags });
 }
 
-/** 简洁模式只认「当前这一个文件」：不走 S.multi，免得把正常模式里勾选的一堆文件一起改了 */
+/** 简洁模式（含 mini）：默认只改当前这一个文件；如果按空格暂存了一批，就改这一批 */
 function addTagsSimple(tags) {
   if (!tags || !tags.length) return;
+  const stash = S.simpleStash || [];
+  const paths = stash.length ? stash.slice() : (S.current ? [S.current.path] : []);
+  if (!paths.length) { toast('先选中一个文件', 'error'); return; }
+  send({ cmd: 'add_tags', paths, tags });
+}
+
+/** 简洁模式里按空格：把当前文件放进/移出「已暂存」，凑一批一次打标签 */
+function toggleSimpleStash() {
   if (!S.current) { toast('先选中一个文件', 'error'); return; }
-  send({ cmd: 'add_tags', paths: [S.current.path], tags });
+  const p = S.current.path;
+  const i = S.simpleStash.indexOf(p);
+  if (i >= 0) S.simpleStash.splice(i, 1);
+  else S.simpleStash.push(p);
+  renderSimple();
 }
 
 /** 点标签 → 回填搜索框（多个标签按空格叠加），并立刻切回文件视图搜索 */
@@ -110,7 +136,7 @@ function wireEvents() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleArchivePop(false); });
 
   $('btnSearch').onclick = doSearch;
-  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.files = []; S.current = null; S.multi.clear(); render(); };
+  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.searchWords = []; S.searching = false; S.files = []; S.current = null; S.multi.clear(); render(); };
   $('btnRescan').onclick = doSearch;
   $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 
@@ -231,6 +257,10 @@ function wireEvents() {
     // 输入框里暂存的标签：点小叉叉只从输入框移除，不动文件
     const tok = e.target.closest('[data-tok]');
     if (tok) { removeInputToken(Number(tok.dataset.tok)); return; }
+    // 固定标签编辑
+    if (e.target.closest('[data-fixed-edit]')) { openFixedModal(); return; }
+    // 简洁模式的「已暂存」清空
+    if (e.target.closest('[data-stash-clear]')) { S.simpleStash = []; renderSimple(); return; }
 
     const add = e.target.closest('[data-add-tag]');
     if (add) {
@@ -313,6 +343,10 @@ function wireEvents() {
   $('tagRename').onclick = submitTagRename;
   $('tagTo').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitTagRename(); } });
   $('tagModal').addEventListener('click', (e) => { if (e.target.id === 'tagModal') closeTagModal(); });
+  $('fixedModalClose').onclick = closeFixedModal;
+  $('fixedSave').onclick = saveFixedTags;
+  $('fixedInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveFixedTags(); } });
+  $('fixedModal').addEventListener('click', (e) => { if (e.target.id === 'fixedModal') closeFixedModal(); });
   $('btnWatch').onclick = () => send({ cmd: 'watch', on: !S.watching });
   $('btnSimple').onclick = () => send({ cmd: 'simple', on: true });
   $('smExit').onclick = () => send({ cmd: 'simple', on: false });
@@ -345,6 +379,13 @@ function wireEvents() {
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+    // 简洁模式（含 mini）：空格 = 暂存/取消暂存当前文件，凑一批一起打标签
+    if (document.body.classList.contains('simple-on') && (e.key === ' ' || e.key === 'Spacebar')) {
+      if (tag === 'BUTTON' || tag === 'A') return;
+      e.preventDefault();
+      toggleSimpleStash();
+      return;
+    }
     // ↑↓ 在结果里连续走，边看边打标签不用碰鼠标
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); moveRow(1); return; }
     if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); moveRow(-1); return; }

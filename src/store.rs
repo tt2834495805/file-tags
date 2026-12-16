@@ -29,6 +29,16 @@ pub struct Store {
     pub simple_mode: bool,
     /// 简洁模式里的 mini 形态（只留文件名、输入框、固定标签、两排历史标签，窗口贴内容高度、整体半透明）
     pub simple_mini: bool,
+    /// 固定标签：详情面板与简洁模式里点的快捷键，可在设置里编辑
+    pub fixed_tags: Vec<String>,
+}
+
+/// 固定标签默认值（老存档里没有这个字段时用）
+pub fn default_fixed_tags() -> Vec<String> {
+    ["删除标记", "收藏标记", "1星", "2星"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 impl Default for Store {
@@ -44,6 +54,7 @@ impl Default for Store {
             one_layer: false,
             simple_mode: false,
             simple_mini: false,
+            fixed_tags: default_fixed_tags(),
         }
     }
 }

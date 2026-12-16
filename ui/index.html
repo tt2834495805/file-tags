@@ -209,7 +209,7 @@
               </div>
               <div class="chips" id="fileTags"></div>
 
-              <div class="sec-title">固定标签</div>
+              <div class="sec-title">固定标签 <a class="link" data-fixed-edit title="编辑固定标签">编辑</a></div>
               <div class="chips" id="fixedTags"></div>
             </div>
           </div>
@@ -265,12 +265,13 @@
       </div>
     </div>
     <div class="sm-file" id="smFile">等待资源管理器 / Arke 选中文件…</div>
+    <div class="sm-stash" id="smStash" hidden></div>
     <div class="sm-tags" id="smTags"></div>
     <div class="tagline">
       <input id="smInput" placeholder="输入标签，空格分隔" spellcheck="false" />
       <button class="btn primary sm" id="smAdd">添加</button>
     </div>
-    <div class="sec-title">固定标签</div>
+    <div class="sec-title">固定标签 <a class="link" data-fixed-edit title="编辑固定标签">编辑</a></div>
     <div class="chips" id="smFixed"></div>
     <div class="sec-title">常用历史标签</div>
     <div class="chips scroll tall" id="smHistory"></div>
@@ -296,6 +297,22 @@
   </div>
 
   <div class="toasts" id="toasts"></div>
+
+  <!-- 固定标签编辑 -->
+  <div class="modal" id="fixedModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>固定标签</h3>
+        <button class="icon-btn" id="fixedModalClose" title="关闭">×</button>
+      </div>
+      <p class="modal-hint">用空格分隔，最多 12 个。会显示在详情面板和简洁模式里，点一下直接加到文件上。</p>
+      <div class="modal-form">
+        <input id="fixedInput" placeholder="例如：归档 待处理 1星" spellcheck="false" />
+        <button class="btn primary sm" id="fixedSave">保存</button>
+      </div>
+      <div class="modal-foot" id="fixedWarn"></div>
+    </div>
+  </div>
 </div>
 <script>/*{{JS}}*/</script>
 </body>

@@ -76,7 +76,12 @@ function renderRows() {
   const box = $('rows');
 
   if (!slice.length) {
-    box.innerHTML = `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
+    const filtered = !!(S.query || (S.filterTags && S.filterTags.length));
+    box.innerHTML = S.searching
+      ? `<div class="empty">正在搜索…</div>`
+      : filtered
+        ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
+        : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
   } else {
     box.innerHTML = slice.map((f) => {
       const kind = kindOf(f.name);
@@ -651,7 +656,17 @@ const PV_TIP = 'mp4 / m4v / webm 可直接播放；mkv、avi 等封装 WebView2 
 function renderSimple() {
   const file = S.current;
   $('smFile').textContent = file ? file.name : '等待资源管理器 / Arke 选中文件…';
+  $('smFile').title = '按空格把当前文件暂存 / 取消暂存；暂存后打的标签会一起加到它们身上';
   if ($('smSrc')) $('smSrc').textContent = file ? (S.source || '') : '';
+  const stash = S.simpleStash || [];
+  const st = $('smStash');
+  if (st) {
+    st.hidden = !stash.length;
+    if (stash.length) {
+      const cur = file && stash.indexOf(file.path) >= 0;
+      st.innerHTML = `<span>已暂存 ${stash.length} 个文件${cur ? '（当前已在内，空格取消）' : ''}</span><button class="btn ghost sm" data-stash-clear>清空</button>`;
+    }
+  }
   $('smTags').innerHTML = file ? (file.tags || []).map((t) =>
     `<span class="chip">${esc(t)}<button class="x" data-del-tag="${esc(t)}">×</button></span>`).join('') : '';
   $('smFixed').innerHTML = S.fixedTags.map((t) => `<span class="chip ghost" data-add-tag="${esc(t)}">${esc(t)}</span>`).join('')
@@ -827,4 +842,33 @@ function submitTagRename() {
   if (!paths.length) { toast('当前结果里没有带这个标签的文件', 'error'); return; }
   send({ cmd: 'rename_tag', from, to, paths });
   closeTagModal();
+}
+
+/* ---- 固定标签编辑弹层 ---- */
+function openFixedModal() {
+  $('fixedInput').value = (S.fixedTags || []).join(' ');
+  $('fixedWarn').textContent = '';
+  $('fixedModal').hidden = false;
+  $('fixedInput').focus();
+}
+
+function closeFixedModal() { $('fixedModal').hidden = true; }
+
+function saveFixedTags() {
+  const raw = $('fixedInput').value.replace(/[\[\]]/g, ' ');
+  const tags = [];
+  raw.split(/[\s,，、]+/).filter(Boolean).forEach((t) => {
+    if (!tags.includes(t)) tags.push(t);
+  });
+  const bad = tags.find((t) => BAD_TAG_CHARS.test(t));
+  if (bad) {
+    $('fixedWarn').textContent = `「${bad}」里有文件名不能用的字符`;
+    return;
+  }
+  if (tags.length > 12) {
+    $('fixedWarn').textContent = '最多 12 个，多余的没保存';
+    tags.length = 12;
+  }
+  send({ cmd: 'set_fixed_tags', tags });
+  closeFixedModal();
 }

@@ -15,6 +15,8 @@ const S = {
   head: '*',
   filterTags: [],       // 点历史/文件标签累加的筛选条件
   filterMode: 'and',    // and：同时满足；or：任一满足
+  searchWords: [],      // 搜索框里拆出来的关键词（客户端 AND 用）
+  simpleStash: [],      // 简洁模式里按空格暂存的文件路径（一批一起打标签）
   settings: {},
   fixedTags: [],
   archivePaths: [],

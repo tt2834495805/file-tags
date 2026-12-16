@@ -43,8 +43,15 @@ function baseName(p) {
 
 function visibleFiles() {
   let list = S.files.slice();
-  // 筛选标签在客户端做：这台机器的 Everything 开了「匹配短语」，
-  // 多词空格 AND 会直接返回 0 条，所以只把标签当 OR 查询丢给它，AND 自己算。
+  // 搜索框里的多个关键词在客户端做 AND：这台机器的 Everything 开着「匹配短语」，
+  // 空格分隔会被当成一句话（`报告 2025` 直接 0 条），所以只把词的 OR 交给它查。
+  if (S.searchWords && S.searchWords.length) {
+    list = list.filter((f) => {
+      const hay = ((S.settings.withPath ? f.path : f.name) || '').toLowerCase();
+      return S.searchWords.every((w) => hay.includes(w));
+    });
+  }
+  // 筛选标签在客户端做：同样绕开 Everything 的短语模式
   if (S.filterTags && S.filterTags.length) {
     list = list.filter((f) => {
       const t = f.tags || [];
