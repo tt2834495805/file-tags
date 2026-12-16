@@ -1005,6 +1005,29 @@ function removeInputToken(i) {
   $('tagInput').focus();
 }
 
+/** 点击历史标签回显到标签输入框：
+    - 最后一段是正在输入的拼音 / 片段（能模糊匹配到这个标签）时替换它，而不是拼成「sb 社保」；
+    - 已在输入框里的标签不重复追加；
+    - 其余情况追加，并留一个空格方便继续打下一个标签。 */
+function echoTagToInput(tag) {
+  const input = $('tagInput');
+  if (!input || !tag) return;
+  const parts = (input.value || '').split(/[\s,，、]+/).filter(Boolean);
+  const last = parts.length ? parts[parts.length - 1] : '';
+  if (!parts.includes(tag)) {
+    const entry = (S.tags || []).find((x) => x[0] === tag);
+    const isPartial = last && tagMatchRank(tag, entry ? entry[2] : '', entry ? entry[3] : '', last.toLowerCase()) >= 0;
+    if (isPartial) parts.pop();
+    parts.push(tag);
+  }
+  input.value = parts.join(' ') + ' ';
+  renderTagTokens();
+  validateTagInput();
+  filterHistory();
+  hideSuggest();
+  input.focus();
+}
+
 /* ---- 标签输入：非法字符校验 ---- */
 /* 标签会拼进文件名，这些字符 Windows 不允许，输入时就挡掉，别等到改名失败 */
 const BAD_TAG_CHARS = /[\\/:*?"<>|]/;

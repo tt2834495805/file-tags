@@ -373,10 +373,7 @@ function wireEvents() {
         return;
       }
       if (S.settings.tagCache) {
-        const input = $('tagInput');
-        input.value = (input.value ? input.value + ' ' : '') + tag;
-        renderTagTokens();
-        input.focus();
+        echoTagToInput(tag);
       } else {
         addTags([tag]);
       }
