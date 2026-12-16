@@ -84,8 +84,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- 侧边栏 ---------- */
 .sidebar {
-  width: 236px; flex: 0 0 236px;
-  padding: 4px 12px 12px;
+  width: 204px; flex: 0 0 204px;
+  padding: 4px 10px 12px;
   display: flex; flex-direction: column;
   background: var(--bg);
   border-right: 1px solid var(--line);
@@ -181,25 +181,17 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- 主区域 ---------- */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; padding: 8px 12px 0 0; }
-.page-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px;
-  padding: 8px 6px 14px 2px; flex-wrap: wrap;
-}
-.ph-left { display: flex; align-items: baseline; gap: 10px; }
-.ph-left h1 { margin: 0; font-size: 25px; font-weight: 700; letter-spacing: -.01em; }
-.ph-left .sub { font-size: 12.5px; color: var(--muted); }
-.ph-right { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; justify-content: flex-end; }
 
 /* 搜索栏：位于文件列表正上方 */
 .toolbar { position: relative; display: flex; align-items: center; gap: 8px; padding: 0 0 12px 0; flex-wrap: nowrap; }
 .toolbar .searchbox { flex: 1 1 auto; min-width: 0; height: 36px; }
 /* 右侧按钮组与详情卡片同宽，使搜索按钮左边缘对齐详情卡片左边缘 */
-.tb-actions {
+.tb-tools {
   flex: 0 0 var(--detail-w, 372px); width: var(--detail-w, 372px);
   max-width: 62vw; min-width: 0;
   display: flex; align-items: center; gap: 8px;
 }
-.tb-actions .btn { height: 36px; flex: 1 1 auto; min-width: 0; padding: 0 9px; }
+.tb-tools .btn { height: 36px; flex: 1 1 auto; min-width: 0; padding: 0 9px; }
 .toolbar .btn .count {
   margin-left: 6px; padding: 0 6px; height: 17px; border-radius: 999px;
   background: #f0eefe; color: #8f74ff; font-size: 11px; font-weight: 700;
@@ -490,23 +482,24 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   font-size: 11.5px; line-height: 20px; color: var(--text-2); cursor: pointer;
 }
 .letter:hover { border-color: var(--accent-line); color: var(--accent); }
-.letter.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }\n/* 固定宽度 + 定高，切换字母时不会引起换行与高度抖动 */
+.letter.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+/* 固定宽度 + 定高，切换字母时不会引起换行与高度抖动 */
 
 .switches { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 /* 详情面板顶部的配置块：固定在表头下面，不随详情内容滚动 */
-.opts-block { flex: 0 0 auto; padding: 9px 16px 9px; border-bottom: 1px solid var(--line-soft); }
+.opts-block { flex: 0 0 auto; padding: 9px 12px; border-bottom: 1px solid var(--line-soft); }
 .opts-block .sec-title { margin: 0 0 8px; }
 .opts-block .switches { margin-top: 0; padding-top: 0; border-top: 0; }
-.switches.opts-row { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; }
+.switches.opts-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 1px; }
 .opt-item {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px;
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 4px;
   border: 0; border-radius: 6px; background: transparent;
-  font-size: 12px; color: var(--text-2); cursor: pointer;
+  font-size: 11.5px; white-space: nowrap; flex: 0 0 auto; color: var(--text-2); cursor: pointer;
 }
 .opt-item:hover { background: #efedf8; color: var(--text); }
 .opt-item.on { color: var(--text); font-weight: 600; }
 .opt-item .dot { flex: 0 0 auto; }
-.opt-sep { color: #d5d3e0; font-size: 11px; user-select: none; }
+.opt-sep { color: #d5d3e0; font-size: 11px; user-select: none; flex: 0 0 auto; }
 .switch { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .switch input { display: none; }
 .switch i {
