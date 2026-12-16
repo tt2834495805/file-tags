@@ -130,6 +130,19 @@ fn backup_file() -> PathBuf {
     data_dir().join("store.json.bak")
 }
 
+/// 是否旧版把标签筛选拼出来的 Everything 合成查询（`[标签]` 或 `[标签1]|[标签2]`）
+fn is_synthetic_tag_query(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && s.split('|').all(|part| {
+            let p = part.trim();
+            match p.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                Some(inner) => !inner.is_empty() && !inner.contains('[') && !inner.contains(']'),
+                None => false,
+            }
+        })
+}
+
 fn read_store(path: &Path) -> Option<Store> {
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str::<Store>(&text).ok()
@@ -152,7 +165,14 @@ impl Store {
     pub fn load() -> Self {
         let path = store_file();
         if path.exists() {
-            if let Some(store) = read_store(&path) {
+            if let Some(mut store) = read_store(&path) {
+                // 旧版本点标签筛选（没有输入关键词）也会把 Everything 合成查询 `[标签]` / `[a]|[b]`
+                // 记进搜索历史，回显到搜索框里变成一串方括号和竖线；加载时清掉这类脏记录。
+                let before = store.search_history.len();
+                store.search_history.retain(|s| !is_synthetic_tag_query(s));
+                if store.search_history.len() != before {
+                    let _ = store.save();
+                }
                 return store;
             }
             // 主档读坏了（断电、磁盘错误、写到一半被杀）：退回上次成功保存的备份，

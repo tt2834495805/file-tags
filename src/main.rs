@@ -936,15 +936,17 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             if let Ok(mut st) = state.lock() {
                 st.store.with_path = with_path;
                 st.store.one_layer = one_layer;
-                // 历史里记用户原样输入的关键词（多词查询发给 ES 的是 a|b，不适合展示）
+                // 历史里只记用户真正输入的关键词；点标签筛选时 raw 为空，不能把合成的
+                // `[标签]` / `a|b` 查询参数记进去，否则之后从搜索历史回显到搜索框会很怪
                 let raw = v.get("raw").and_then(|x| x.as_str()).unwrap_or("").trim();
-                let hist_q = if raw.is_empty() { q.as_str() } else { raw };
-                st.store.record_search(hist_q);
-                let _ = st.store.save();
-                emit(
-                    proxy,
-                    json!({"type": "searchHistory", "items": st.store.search_history}),
-                );
+                if !raw.is_empty() {
+                    st.store.record_search(raw);
+                    let _ = st.store.save();
+                    emit(
+                        proxy,
+                        json!({"type": "searchHistory", "items": st.store.search_history}),
+                    );
+                }
                 st.last_search = Some((q.clone(), with_path, one_layer, scope.clone()));
             }
             do_search(q, with_path, one_layer, scope, state.clone(), proxy.clone());
