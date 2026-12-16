@@ -39,7 +39,14 @@ function doSearch() {
   S.query = raw;
   S.page = 1;
   if (S.view !== 'files') { S.view = 'files'; render(); }
-  if (!q) { S.files = []; S.searching = false; S.truncated = false; render(); return; }
+  if (!q) {
+    S.files = [];
+    S.searching = false;
+    S.truncated = false;
+    send({ cmd: 'watch_dirs', dirs: [] });
+    render();
+    return;
+  }
   // 只搜一层需要基准目录：搜索词里写了路径就不用管，否则取当前选中文件所在目录
   let scope = '';
   if (S.settings.oneLayer && !/[A-Za-z]:\\|\\\\/.test(raw)) {
@@ -58,7 +65,24 @@ function doSearch() {
   renderStatus();
   $('pageSub').textContent = '搜索中…';
   $('rows').innerHTML = '<div class="empty">正在搜索…</div>';
-  send({ cmd: 'search', q, withPath: !!S.settings.withPath, oneLayer: !!S.settings.oneLayer, scope });
+  send({ cmd: 'search', q, raw, withPath: !!S.settings.withPath, oneLayer: !!S.settings.oneLayer, scope });
+}
+
+/** 把当前展示结果所在的目录交给后端监听：外部增删改 → 自动重搜刷新列表 */
+function syncWatchDirs() {
+  const dirs = [];
+  const add = (p) => {
+    if (!p) return;
+    const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+    if (i > 2) {
+      const d = p.slice(0, i);
+      if (!dirs.includes(d)) dirs.push(d);
+    }
+  };
+  visibleFiles().slice(0, 400).forEach((f) => add(f.path));
+  if (S.current) add(S.current.path);
+  if (S.scope) add(S.scope.replace(/[\\/]+$/, '') + '\\x');
+  send({ cmd: 'watch_dirs', dirs: dirs.slice(0, 24) });
 }
 
 /** 取路径的父目录（Windows 反斜杠） */
@@ -135,10 +159,35 @@ function wireEvents() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleArchivePop(false); });
 
-  $('btnSearch').onclick = doSearch;
-  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.searchWords = []; S.searching = false; S.files = []; S.current = null; S.multi.clear(); render(); };
+  $('btnSearch').onclick = () => { toggleSearchHist(false); doSearch(); };
+  $('btnClear').onclick = () => { $('searchInput').value = ''; S.query = ''; S.searchWords = []; S.searching = false; S.files = []; S.current = null; S.multi.clear(); toggleSearchHist(false); render(); };
   $('btnRescan').onclick = doSearch;
-  $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { toggleSearchHist(false); doSearch(); } });
+  // 搜索历史：聚焦或输入时在搜索框下方展示最近搜索词
+  $('searchInput').addEventListener('focus', () => {
+    if ((S.searchHistory || []).length) toggleSearchHist(true);
+  });
+  $('searchInput').addEventListener('input', () => {
+    if (!$('searchHistPop').hidden) renderSearchHist();
+    else if ((S.searchHistory || []).length) toggleSearchHist(true);
+  });
+  // 点搜索历史面板外面就收起
+  document.addEventListener('click', (e) => {
+    const pop = $('searchHistPop');
+    if (!pop || pop.hidden) return;
+    if (pop.contains(e.target) || e.target.closest('#searchBox') || e.target.closest('#btnSearch')) return;
+    toggleSearchHist(false);
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleSearchHist(false); });
+
+  $('btnExport').onclick = () => {
+    const files = S.files
+      .filter((f) => f.tags && f.tags.length)
+      .slice(0, 5000)
+      .map((f) => ({ path: f.path, name: f.name, tags: f.tags }));
+    send({ cmd: 'export_backup', files });
+  };
+  $('btnCtxMenu').onclick = () => send({ cmd: 'ctx_menu', on: !S.ctxMenu });
 
   $('rows').addEventListener('click', (e) => {
     const check = e.target.closest('input[data-check]');
@@ -254,6 +303,19 @@ function wireEvents() {
   });
 
   document.addEventListener('click', (e) => {
+    // 搜索历史：点一条重搜，点「清空」清掉记录
+    const hist = e.target.closest('[data-hist]');
+    if (hist) {
+      $('searchInput').value = hist.dataset.hist;
+      toggleSearchHist(false);
+      doSearch();
+      return;
+    }
+    if (e.target.closest('#histClear')) {
+      send({ cmd: 'clear_search_history' });
+      toggleSearchHist(false);
+      return;
+    }
     // 输入框里暂存的标签：点小叉叉只从输入框移除，不动文件
     const tok = e.target.closest('[data-tok]');
     if (tok) { removeInputToken(Number(tok.dataset.tok)); return; }

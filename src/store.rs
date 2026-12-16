@@ -31,6 +31,8 @@ pub struct Store {
     pub simple_mini: bool,
     /// 固定标签：详情面板与简洁模式里点的快捷键，可在设置里编辑
     pub fixed_tags: Vec<String>,
+    /// 最近搜索词，最新的在前
+    pub search_history: Vec<String>,
 }
 
 /// 固定标签默认值（老存档里没有这个字段时用）
@@ -55,6 +57,7 @@ impl Default for Store {
             simple_mode: false,
             simple_mini: false,
             fixed_tags: default_fixed_tags(),
+            search_history: Vec::new(),
         }
     }
 }
@@ -203,6 +206,17 @@ impl Store {
 
     pub fn swap_history(&mut self) {
         std::mem::swap(&mut self.history_a, &mut self.history_b);
+    }
+
+    /// 记一条搜索词：去重后放到最前，最多留 20 条
+    pub fn record_search(&mut self, q: &str) {
+        let q = q.trim();
+        if q.is_empty() {
+            return;
+        }
+        self.search_history.retain(|x| !x.eq_ignore_ascii_case(q));
+        self.search_history.insert(0, q.to_string());
+        self.search_history.truncate(20);
     }
 }
 

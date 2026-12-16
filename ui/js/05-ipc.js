@@ -45,6 +45,8 @@ window.__ft_receive = function (raw) {
       S.searching = false;
       S.truncated = !!msg.truncated;
       scheduleSearchRender();
+      // 搜完才把展示结果所在目录交给后端监听（外部改动时自动重搜）
+      if (typeof syncWatchDirs === 'function') syncWatchDirs();
       break;
     case 'file':
       S.current = msg.file || null;
@@ -92,11 +94,26 @@ window.__ft_receive = function (raw) {
     case 'detected':
       if (msg.path) {
         S.source = msg.source || '';
+        // 传过来的是文件夹（右键菜单「搜索此文件夹」）：直接按路径搜索
+        if (msg.dir) {
+          const dir = msg.path.replace(/[\\/]+$/, '') + '\\';
+          S.view = 'files';
+          $('searchInput').value = dir;
+          toggleSearchHist(false);
+          render();
+          doSearch();
+          break;
+        }
         S.current = S.files.find((f) => f.path === msg.path) || { path: msg.path, name: baseName(msg.path), tags: [], size: 0, modified: 0 };
         send({ cmd: 'select', path: msg.path });
         render();
       }
       break;
+    case 'searchHistory':
+      S.searchHistory = msg.items || [];
+      if (!$('searchHistPop').hidden) renderSearchHist();
+      break;
+    case 'ctxMenu': S.ctxMenu = !!msg.on; renderStatus(); break;
     case 'status': S.esReady = !!msg.esReady; S.watching = !!msg.watching; S.port = msg.port || S.port;
       if (msg.esInstance) $('instText').textContent = msg.esInstance;
       render(); break;
@@ -203,6 +220,8 @@ function taglistOf(path) {
 function applyState(msg) {
   S.settings = msg.settings || {};
   S.fixedTags = msg.fixedTags || [];
+  S.searchHistory = msg.searchHistory || [];
+  S.ctxMenu = !!msg.ctxMenu;
   S.archivePaths = msg.archivePaths || [];
   S.esReady = !!msg.esReady;
   S.port = msg.port || 0;

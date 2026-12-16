@@ -19,6 +19,8 @@ const S = {
   simpleStash: [],      // 简洁模式里按空格暂存的文件路径（一批一起打标签）
   settings: {},
   fixedTags: [],
+  searchHistory: [],    // 最近搜索词（最新在前）
+  ctxMenu: false,       // 资源管理器右键菜单是否已注册
   archivePaths: [],
   esReady: false,
   port: 0,

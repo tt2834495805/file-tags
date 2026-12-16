@@ -3,7 +3,7 @@
 //! 旧方案是用 WSH(ActiveX) 枚举 Shell.Application 窗口，这里直接用 IShellWindows
 //! 接口，思路一致但不需要外部脚本宿主。
 
-use windows::core::{w, Interface, PCWSTR, PWSTR};
+use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -95,13 +95,19 @@ pub fn selected_path() -> Option<String> {
 
 /// 弹出系统目录选择框（收藏路径用）。
 pub fn pick_folder(owner: HWND) -> Option<String> {
+    pick_folder_title(owner, "选择要收藏的目录")
+}
+
+/// 弹目录选择框，标题可自定义（导出备份等场景）。
+pub fn pick_folder_title(owner: HWND, title: &str) -> Option<String> {
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let mut display = [0u16; 260];
         let info = BROWSEINFOW {
             hwndOwner: owner,
             pidlRoot: std::ptr::null_mut(),
             pszDisplayName: PWSTR(display.as_mut_ptr()),
-            lpszTitle: w!("选择要收藏的目录"),
+            lpszTitle: PCWSTR(title_w.as_ptr()),
             ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
             lpfn: None,
             lParam: Default::default(),

@@ -121,12 +121,67 @@ function renderRows() {
   });
 }
 
+/** 高亮命中：多词逐个匹配（大小写不敏感），Everything 语法字符当普通文本不参与高亮 */
 function highlight(name, q) {
   if (!q) return esc(name);
-  const plain = esc(name);
-  const idx = name.toLowerCase().indexOf(q.toLowerCase());
-  if (idx < 0 || q.length === 0) return plain;
-  return esc(name.slice(0, idx)) + '<b>' + esc(name.slice(idx, idx + q.length)) + '</b>' + esc(name.slice(idx + q.length));
+  const words = q
+    .split(/\s+/)
+    .map((w) => w.replace(/^[!^]+/, '').replace(/\$$/, ''))
+    .filter((w) => w.length > 0 && !/[\\/:*?"<>|()]/.test(w));
+  if (!words.length) return esc(name);
+  const lower = name.toLowerCase();
+  const marks = new Array(name.length).fill(false);
+  words.forEach((w) => {
+    const wl = w.toLowerCase();
+    let from = 0;
+    while (from <= lower.length - wl.length) {
+      const idx = lower.indexOf(wl, from);
+      if (idx < 0) break;
+      for (let k = idx; k < idx + wl.length; k++) marks[k] = true;
+      from = idx + wl.length;
+    }
+  });
+  let out = '';
+  let i = 0;
+  while (i < name.length) {
+    const on = marks[i];
+    let j = i;
+    while (j < name.length && marks[j] === on) j++;
+    out += on ? '<b>' + esc(name.slice(i, j)) + '</b>' : esc(name.slice(i, j));
+    i = j;
+  }
+  return out;
+}
+
+/** 搜索框下拉的最近搜索词 */
+function renderSearchHist() {
+  const box = $('searchHistPop');
+  if (!box) return;
+  const raw = ($('searchInput').value || '').trim().toLowerCase();
+  const all = S.searchHistory || [];
+  const list = all.filter((q) => !raw || q.toLowerCase().includes(raw)).slice(0, 10);
+  if (!all.length) {
+    box.innerHTML = `<div class="hp-head"><span>最近搜索</span><span class="hp-empty">还没有记录</span></div>`;
+  } else if (!list.length) {
+    box.innerHTML = `<div class="hp-head"><span>最近搜索</span><span class="hp-empty">没有匹配的记录</span></div>`;
+  } else {
+    box.innerHTML =
+      `<div class="hp-head"><span>最近搜索</span><button class="link" id="histClear">清空</button></div>` +
+      list
+        .map(
+          (q) =>
+            `<div class="hp-row" data-hist="${esc(q)}" title="${esc(q)}">${icon('search')}<span>${esc(q)}</span></div>`
+        )
+        .join('');
+  }
+}
+
+function toggleSearchHist(open) {
+  const box = $('searchHistPop');
+  if (!box) return;
+  const on = open === undefined ? box.hidden : !!open;
+  box.hidden = !on;
+  if (on) renderSearchHist();
 }
 
 function renderTagView() {
@@ -194,6 +249,7 @@ function renderStatus() {
   $('sbWatch').textContent = S.watching ? '正在监听 资源管理器 / Arke' : '未监听';
   $('withPathDot').classList.toggle('on', !!S.settings.withPath);
   $('oneLayerDot').classList.toggle('on', !!S.settings.oneLayer);
+  if ($('ctxMenuDot')) $('ctxMenuDot').classList.toggle('on', !!S.ctxMenu);
   $('oneLayerHint').textContent = S.settings.oneLayer
     ? '· ' + (S.scope
         ? baseName(S.scope)

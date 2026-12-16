@@ -86,6 +86,15 @@
           <span class="ni-hint" id="oneLayerHint"></span>
           <span class="dot" id="oneLayerDot"></span>
         </button>
+        <button class="nav-item" id="btnExport" title="导出标签与设置备份">
+          <span class="ni-ico" data-ico="file"></span>
+          <span class="ni-text">导出 / 备份</span>
+        </button>
+        <button class="nav-item" id="btnCtxMenu" title="在资源管理器右键菜单里加一项 FileTags">
+          <span class="ni-ico" data-ico="panel"></span>
+          <span class="ni-text">右键菜单</span>
+          <span class="dot" id="ctxMenuDot"></span>
+        </button>
       </nav>
 
       <div class="side-card">
@@ -132,6 +141,7 @@
           <span data-ico="folder"></span><span id="archiveLbl">收藏路径</span><b class="count" id="cntArchive">0</b>
         </button>
         <div class="pop" id="archivePop" hidden></div>
+        <div class="hist-pop" id="searchHistPop" hidden></div>
       </div>
 
       <!-- 活动筛选标签：点历史/文件标签会加到这里，和关键词一起搜 -->

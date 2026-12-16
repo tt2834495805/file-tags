@@ -8,10 +8,12 @@
 mod arke;
 mod assets;
 mod backdrop;
+mod dirwatch;
 mod everything;
 mod explorer;
 mod glass;
 mod media;
+mod regmenu;
 mod shellwatch;
 mod single;
 mod store;
@@ -78,6 +80,10 @@ pub(crate) struct AppState {
     pub(crate) port: u16,
     /// 最近几次改名的 (原路径, 新路径)，供「撤销」按反序改回去
     pub(crate) undo: Vec<Vec<(String, String)>>,
+    /// 最近一次搜索的参数：目录变化后自动重搜时复用
+    pub(crate) last_search: Option<(String, bool, bool, String)>,
+    /// 搜索结果所在目录的监听通道，do_search 结束时把目录列表发过去
+    pub(crate) watch_tx: Option<std::sync::mpsc::Sender<Vec<String>>>,
 }
 
 impl AppState {
@@ -91,6 +97,8 @@ impl AppState {
             watching: false,
             port,
             undo: Vec::new(),
+            last_search: None,
+            watch_tx: None,
         }
     }
 }
@@ -152,7 +160,7 @@ fn main() {
         let arg = std::env::args()
             .skip(1)
             .find(|a| !a.starts_with("--"))
-            .filter(|a| Path::new(a).is_file());
+            .filter(|a| Path::new(a).exists());
         let ok = single::activate_existing(arg.as_deref());
         boot_mark(&format!("single-instance exit activated={ok}"));
         return;
@@ -306,6 +314,19 @@ fn main() {
         return;
     }
 
+    // 命令行排障：直接导出一次备份到指定目录（不出窗口）
+    if let Some(pos) = argv.iter().position(|a| a == "--export-test") {
+        let dir = argv.get(pos + 1).cloned().unwrap_or_default();
+        if !dir.is_empty() {
+            let st = Arc::new(Mutex::new(AppState::new()));
+            match write_backup(&st, &dir, &[]) {
+                Ok(n) => println!("ok {n}"),
+                Err(e) => println!("err {e}"),
+            }
+        }
+        return;
+    }
+
     let state = Arc::new(Mutex::new(AppState::new()));
     boot_mark("AppState::new");
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -356,6 +377,33 @@ fn main() {
 
     spawn_watcher(state.clone(), proxy.clone());
     probe_everything(state.clone(), proxy.clone());
+
+    // 搜索结果所在目录变化 → 自动重搜（后端直接重跑最近一次搜索，前端只负责收结果）
+    {
+        let (dir_tx, dir_rx) = std::sync::mpsc::channel::<Vec<String>>();
+        if let Ok(mut st) = state.lock() {
+            st.watch_tx = Some(dir_tx);
+        }
+        let (chg_tx, chg_rx) = std::sync::mpsc::channel::<()>();
+        dirwatch::spawn(dir_rx, move || {
+            let _ = chg_tx.send(());
+        });
+        let st = state.clone();
+        let px = proxy.clone();
+        std::thread::spawn(move || loop {
+            if chg_rx.recv().is_err() {
+                return;
+            }
+            // 防抖：一次改名会连发好几条通知，等它安静下来再重搜；
+            // 给 Everything 约 1 秒把新文件名索引进去，免得搜到旧结果。
+            std::thread::sleep(Duration::from_millis(1000));
+            while chg_rx.try_recv().is_ok() {}
+            let req = st.lock().ok().and_then(|s| s.last_search.clone());
+            if let Some((q, with_path, one_layer, scope)) = req {
+                do_search(q, with_path, one_layer, scope, st.clone(), px.clone());
+            }
+        });
+    }
 
     // 启动时的窗口位置/大小：退出简洁模式时如果没记录过「进入前」的几何，就回到这里
     let boot_pos = window.outer_position().ok();
@@ -435,9 +483,10 @@ fn main() {
             }
 
             Event::UserEvent(UserEvent::Detected(path, source)) => {
+                let is_dir = Path::new(&path).is_dir();
                 let js = format!(
                     "window.__ft_receive({});",
-                    serde_json::to_string(&json!({"type": "detected", "path": path, "source": source}))
+                    serde_json::to_string(&json!({"type": "detected", "path": path, "source": source, "dir": is_dir}))
                         .unwrap_or_else(|_| "null".into())
                 );
                 let _ = webview.evaluate_script(&js);
@@ -653,6 +702,8 @@ fn state_json(state: &Arc<Mutex<AppState>>) -> Value {
         "port": st.port,
         "watching": st.watching,
         "history": history_json(&st.store),
+        "searchHistory": st.store.search_history,
+        "ctxMenu": regmenu::installed(),
         "pageSize": 100,
         "argv": std::env::args().collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -688,13 +739,29 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
                 .trim()
                 .to_string();
             if q.is_empty() {
+                // 清空搜索：停掉目录监听，别让后台自动重搜把列表又填回来
+                if let Ok(mut st) = state.lock() {
+                    st.last_search = None;
+                    if let Some(tx) = &st.watch_tx {
+                        let _ = tx.send(Vec::new());
+                    }
+                }
                 emit(proxy, json!({"type": "search", "items": [], "total": 0}));
                 return;
             }
             if let Ok(mut st) = state.lock() {
                 st.store.with_path = with_path;
                 st.store.one_layer = one_layer;
+                // 历史里记用户原样输入的关键词（多词查询发给 ES 的是 a|b，不适合展示）
+                let raw = v.get("raw").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let hist_q = if raw.is_empty() { q.as_str() } else { raw };
+                st.store.record_search(hist_q);
                 let _ = st.store.save();
+                emit(
+                    proxy,
+                    json!({"type": "searchHistory", "items": st.store.search_history}),
+                );
+                st.last_search = Some((q.clone(), with_path, one_layer, scope.clone()));
             }
             do_search(q, with_path, one_layer, scope, state.clone(), proxy.clone());
         }
@@ -846,6 +913,64 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
             }
         }
 
+        // 前端把当前展示结果所在的目录报过来，目录一变就自动重搜
+        "watch_dirs" => {
+            let dirs = str_list(&v, "dirs");
+            if let Ok(st) = state.lock() {
+                if let Some(tx) = &st.watch_tx {
+                    let _ = tx.send(dirs);
+                }
+            }
+        }
+
+        "clear_search_history" => {
+            if let Ok(mut st) = state.lock() {
+                st.store.search_history.clear();
+                let _ = st.store.save();
+            }
+            emit(proxy, json!({"type": "searchHistory", "items": []}));
+        }
+
+        // 资源管理器右键菜单：写 / 删 HKCU 注册表
+        "ctx_menu" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(false);
+            let ok = if on {
+                let exe = std::env::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                regmenu::install(&exe)
+            } else {
+                regmenu::uninstall()
+            };
+            let now = regmenu::installed();
+            emit(proxy, json!({"type": "ctxMenu", "on": now}));
+            if ok {
+                toast(
+                    proxy,
+                    if now { "已添加资源管理器右键菜单" } else { "已移除资源管理器右键菜单" },
+                    "ok",
+                );
+            } else {
+                toast(proxy, "右键菜单设置失败", "error");
+            }
+        }
+
+        // 导出备份：弹目录选择框，写一份 JSON（标签/设置/收藏路径）+ 一份标签 CSV
+        "export_backup" => {
+            let files: Vec<Value> = v
+                .get("files")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let dir = explorer::pick_folder_title(HWND(std::ptr::null_mut()), "选择导出目录");
+            if let Some(dir) = dir {
+                match write_backup(state, &dir, &files) {
+                    Ok(json_name) => toast(proxy, &format!("已导出到 {dir}（{json_name} 等）"), "ok"),
+                    Err(e) => toast(proxy, &format!("导出失败：{e}"), "error"),
+                }
+            }
+        }
+
         "archive_del" => {
             let dir = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
             if let Ok(mut st) = state.lock() {
@@ -970,6 +1095,118 @@ fn handle_ipc(body: &str, state: &Arc<Mutex<AppState>>, proxy: &EventLoopProxy<U
 
         _ => {}
     }
+}
+
+/* ----------------------------- 导出台账 / 备份 ----------------------------- */
+
+fn csv_cell(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 文件名用的时间戳（UTC，避免依赖本地时区库）：YYYYMMDD-HHMMSSZ
+fn stamp_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// 导出：一份 JSON（设置 / 固定标签 / 收藏路径 / 搜索历史 / 两组历史标签 / 当前结果带标签文件），
+/// 一份标签 CSV（按次数从多到少），一份文件-标签 CSV。返回 JSON 文件名。
+fn write_backup(
+    state: &Arc<Mutex<AppState>>,
+    dir: &str,
+    files: &[Value],
+) -> std::io::Result<String> {
+    let stamp = stamp_utc();
+    let json_name = format!("file-tags-backup-{stamp}.json");
+    let csv_name = format!("file-tags-tags-{stamp}.csv");
+    let files_csv_name = format!("file-tags-files-{stamp}.csv");
+    let root = Path::new(dir);
+    fs::create_dir_all(root)?;
+
+    let (payload, csv, fcsv) = {
+        let st = state.lock().map_err(|_| std::io::Error::other("状态被锁定"))?;
+        let payload = json!({
+            "app": "FileTags",
+            "version": env!("CARGO_PKG_VERSION"),
+            "exportedAt": stamp,
+            "settings": settings_json(&st.store),
+            "fixedTags": st.store.fixed_tags,
+            "archivePaths": st.store.archive_paths,
+            "searchHistory": st.store.search_history,
+            "historyA": st.store.history_a,
+            "historyB": st.store.history_b,
+            "files": files,
+        });
+
+        let mut counts: BTreeMap<String, u32> = st.store.history_a.clone();
+        for (k, n) in &st.store.history_b {
+            *counts.entry(k.clone()).or_insert(0) += *n;
+        }
+        let mut list: Vec<(String, u32)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut csv = String::from("\u{feff}标签,次数\r\n");
+        for (tag, n) in &list {
+            csv.push_str(&format!("{},{}\r\n", csv_cell(tag), n));
+        }
+
+        let mut fcsv = String::from("\u{feff}路径,文件名,标签\r\n");
+        for f in files {
+            let path = f.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            if path.is_empty() {
+                continue;
+            }
+            let name = f.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let tags = f
+                .get("tags")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join(";")
+                })
+                .unwrap_or_default();
+            fcsv.push_str(&format!(
+                "{},{},{}\r\n",
+                csv_cell(path),
+                csv_cell(name),
+                csv_cell(&tags)
+            ));
+        }
+        (payload, csv, fcsv)
+    };
+
+    fs::write(
+        root.join(&json_name),
+        serde_json::to_string_pretty(&payload).unwrap_or_default().as_bytes(),
+    )?;
+    fs::write(root.join(&csv_name), csv.as_bytes())?;
+    fs::write(root.join(&files_csv_name), fcsv.as_bytes())?;
+    Ok(json_name)
 }
 
 fn str_list(v: &Value, key: &str) -> Vec<String> {
