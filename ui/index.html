@@ -102,15 +102,17 @@
           <input id="searchInput" placeholder="搜索文件，Everything 语法，如 *.mp4 或 报告" />
           <button class="sb-clear" id="btnClear" title="清空">×</button>
         </div>
-        <button class="btn primary" id="btnSearch">
-          <span data-ico="search"></span>搜索
-        </button>
-        <button class="btn ghost" id="btnArchive" title="收藏路径">
-          <span data-ico="folder"></span><span id="archiveLbl">收藏路径</span><b class="count" id="cntArchive">0</b>
-        </button>
-        <button class="btn ghost" id="btnSimple" title="进入简洁模式">
-          <span data-ico="panel"></span><span>简洁模式</span>
-        </button>
+        <div class="tb-actions" id="tbActions">
+          <button class="btn primary" id="btnSearch">
+            <span data-ico="search"></span>搜索
+          </button>
+          <button class="btn ghost" id="btnArchive" title="收藏路径">
+            <span data-ico="folder"></span><span id="archiveLbl">收藏路径</span><b class="count" id="cntArchive">0</b>
+          </button>
+          <button class="btn ghost" id="btnSimple" title="进入简洁模式">
+            <span data-ico="panel"></span><span>简洁模式</span>
+          </button>
+        </div>
         <div class="pop" id="archivePop" hidden></div>
         <div class="hist-pop" id="searchHistPop" hidden></div>
       </div>
