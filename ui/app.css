@@ -235,6 +235,26 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 }
 .list-card { flex: 1; min-width: 0; overflow: hidden; }
 
+/* ---------- 扩展名快速筛选 ---------- */
+.extbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
+  padding: 7px 12px; border-bottom: 1px solid var(--line);
+  overflow-x: auto; scrollbar-width: none; white-space: nowrap;
+}
+.extbar[hidden] { display: none !important; }
+.extbar::-webkit-scrollbar { display: none; }
+.ext-label { flex: 0 0 auto; font-size: 10.5px; font-weight: 600; color: var(--muted); letter-spacing: .03em; margin-right: 2px; }
+.ext-chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); color: var(--text-2); font-size: 11px; cursor: pointer;
+  white-space: nowrap; font-family: inherit;
+}
+.ext-chip:hover { background: #f2effc; border-color: #d9cdff; color: var(--text); }
+.ext-chip b { font-size: 10px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ext-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ext-chip.on b { color: rgba(255, 255, 255, .82); }
+
 /* ---------- 表格 ---------- */
 .thead, .row {
   display: grid;

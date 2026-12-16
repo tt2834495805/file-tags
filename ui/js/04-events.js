@@ -89,7 +89,9 @@ function doSearch(commit) {
   const words = splitQueryWords(raw);
   S.searchWords = words || [];
   const q = effectiveQuery(words ? words.join('|') : raw);
+  const prevRaw = S.query;
   S.query = raw;
+  if (raw !== prevRaw) S.extFilter = '';
   S.page = 1;
   if (S.view !== 'files') { S.view = 'files'; render(); }
   if (!q) {
@@ -442,6 +444,14 @@ function wireEvents() {
       return;
     }
     // 筛选条
+    const extBtn = e.target.closest('#extBar [data-ext]');
+    if (extBtn) {
+      const ext = extBtn.dataset.ext || '';
+      S.extFilter = ext && S.extFilter === ext ? '' : ext;
+      S.page = 1;
+      render();
+      return;
+    }
     const fDel = e.target.closest('[data-filter-del]');
     if (fDel) { toggleFilterTag(fDel.dataset.filterDel); return; }
     if (e.target.closest('[data-filter-mode]')) {

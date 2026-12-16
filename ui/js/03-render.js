@@ -3,6 +3,7 @@ function render() {
   renderNavCounts();
   renderPageHead();
   renderFilterBar();
+  renderExtBar();
   if (typeof renderBatchBar === 'function') renderBatchBar();
   if (S.view === 'files') { rebuildViewsIfNeeded(); renderRows(); }
   else if (S.view === 'tags') renderTagView();
@@ -29,6 +30,34 @@ function renderFilterBar() {
         <button class="btn ghost sm" data-filter-mode="1">${S.filterMode === 'and' ? '同时满足' : '任一满足'}</button>
         <button class="btn ghost sm" id="filterClear">清除</button>
       </span>`;
+}
+
+/** 扩展名快速筛选条：统计基础结果里实际出现的扩展名，点击只看某类，再点取消 */
+function renderExtBar() {
+  const bar = $('extBar');
+  if (!bar) return;
+  if (S.view !== 'files') { bar.hidden = true; bar.innerHTML = ''; return; }
+  const base = baseFiles();
+  const map = new Map();
+  for (const f of base) {
+    const ext = extOfFile(f);
+    if (!ext) continue;
+    map.set(ext, (map.get(ext) || 0) + 1);
+  }
+  const items = [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (S.extFilter && !map.has(S.extFilter)) items.push([S.extFilter, 0]);
+  // 只有一种类型且没开筛选就不占位置了
+  if (!items.length || (items.length <= 1 && !S.extFilter)) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = `<span class="ext-label">类型</span>`
+    + `<button class="ext-chip${!S.extFilter ? ' on' : ''}" data-ext="">全部<b>${base.length}</b></button>`
+    + items.map(([ext, n]) =>
+      `<button class="ext-chip${S.extFilter === ext ? ' on' : ''}" data-ext="${esc(ext)}" title="只看 .${esc(ext)} 文件">${esc(ext)}<b>${n}</b></button>`
+    ).join('');
 }
 
 function renderNavCounts() {
@@ -83,9 +112,11 @@ function renderRows() {
       const filtered = !!(S.query || (S.filterTags && S.filterTags.length));
       box.innerHTML = S.searching
         ? `<div class="empty">正在搜索…</div>`
-        : filtered
-          ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
-          : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
+        : S.extFilter && baseFiles().length
+          ? `<div class="empty">当前扩展名筛选下没有文件<br /><span>点上方「全部」或再点一次扩展名取消筛选</span></div>`
+          : filtered
+            ? `<div class="empty">没有找到匹配的文件<br /><span>换个关键词，或检查 Everything 是否在索引这个位置</span></div>`
+            : `<div class="empty">还没有结果<br /><span>输入关键词搜索，或先在资源管理器 / Arke 里选中文件后打开监听</span></div>`;
     } else {
       box.innerHTML = slice.map((f) => {
         const kind = kindOf(f.name);

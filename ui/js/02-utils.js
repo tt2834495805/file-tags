@@ -52,16 +52,23 @@ function bumpTags() {
   S.tagsRev = (S.tagsRev || 0) + 1;
 }
 
-/** 过滤 + 排序后的可见文件列表。结果按输入签名缓存，render 里多处调用只算一次 */
-function visibleFiles() {
+/** 取文件扩展名（小写）；无后缀返回空串 */
+function extOfFile(f) {
+  const name = (f && (f.name || baseName(f.path || ''))) || '';
+  const i = name.lastIndexOf('.');
+  return i > 0 && i < name.length - 1 ? name.slice(i + 1).toLowerCase() : '';
+}
+
+/** 关键词 / 筛选标签 / 已标记筛选后的基础结果（未套扩展名筛选，供列表与扩展名统计共用） */
+function baseFiles() {
   const tagsKey = (S.filterTags || []).join('\u0001');
   const wordsKey = (S.searchWords || []).join('\u0001');
   const key = [
     S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey,
-    S.sort.key, S.sort.dir, S.settings && S.settings.withPath ? 1 : 0,
+    S.settings && S.settings.withPath ? 1 : 0,
     S.files.length,
   ].join('|');
-  if (S._vf && S._vf.key === key) return S._vf.list;
+  if (S._vfb && S._vfb.key === key) return S._vfb.list;
   let list = S.files.slice();
   // 搜索框里的多个关键词在客户端做 AND：这台机器的 Everything 开着「匹配短语」，
   // 空格分隔会被当成一句话（`报告 2025` 直接 0 条），所以只把词的 OR 交给它查。
@@ -82,6 +89,22 @@ function visibleFiles() {
   }
   if (S.filter === 'tagged') list = list.filter((f) => f.tags && f.tags.length);
   if (S.filter === 'untagged') list = list.filter((f) => !f.tags || !f.tags.length);
+  S._vfb = { key, list };
+  return list;
+}
+
+/** 过滤 + 排序后的可见文件列表。结果按输入签名缓存，render 里多处调用只算一次 */
+function visibleFiles() {
+  const tagsKey = (S.filterTags || []).join('\u0001');
+  const wordsKey = (S.searchWords || []).join('\u0001');
+  const key = [
+    S.filesRev, S.filter, S.filterMode, tagsKey, wordsKey,
+    S.sort.key, S.sort.dir, S.settings && S.settings.withPath ? 1 : 0,
+    S.files.length, S.extFilter || '',
+  ].join('|');
+  if (S._vf && S._vf.key === key) return S._vf.list;
+  let list = baseFiles().slice();
+  if (S.extFilter) list = list.filter((f) => extOfFile(f) === S.extFilter);
   const { key: k, dir } = S.sort;
   list.sort((a, b) => {
     let r = 0;
